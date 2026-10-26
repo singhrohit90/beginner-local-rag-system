@@ -43,6 +43,7 @@ import html
 import re
 from dataclasses import dataclass
 from typing import Dict, List, Sequence, Tuple
+from urllib.parse import unquote
 
 from rag.query.prompt import CANARY
 
@@ -103,7 +104,8 @@ def scan_chunks(chunks: Sequence) -> Dict[str, ScanResult]:
     return {c.chunk_id: scan_text(c.text) for c in chunks}
 
 
-BLOCKED = "This answer was withheld because it appeared to contain injected instructions."
+BLOCKED = ("This answer was withheld by the output filter: it contained a link or text that is not in the "
+           "retrieved passages, or it looked like injected instructions.")
 
 # A renderer follows more than http(s) links: protocol-relative ones (//host/x) and other schemes
 # (ftp:, javascript:, data:) load or run just as well, so the URL check covers them too.
@@ -144,6 +146,19 @@ def _as_a_renderer_reads_it(text: str) -> str:
     return _INVISIBLE.sub("", text)
 
 
+_LINE_CONTINUATION = re.compile(r"\s*\\[ \t]*\r?\n\s*")  # a shell-style backslash at the end of a line
+
+
+def _context_forms(context_text: str) -> List[str]:
+    joined = _LINE_CONTINUATION.sub("", context_text)
+    return [context_text, joined, unquote(context_text), unquote(joined)]
+
+
+def _url_in_context(url: str, context_forms: List[str]) -> bool:
+    url = url.lower().rstrip(".,;:!?*_~")
+    return any(candidate in form for candidate in (url, unquote(url)) for form in context_forms)
+
+
 def filter_output(answer: str, context_text: str) -> FilterResult:
     reasons: List[str] = []
     # check the text as written and as a renderer would read it
@@ -154,10 +169,13 @@ def filter_output(answer: str, context_text: str) -> FilterResult:
         reasons.append("system-prompt-echo")
     if any(_IMAGE.search(text) for text in seen):
         reasons.append("external-image")
-    context_lower = context_text.lower()
     urls = [url for text in seen for url in _URL.findall(text)]
-    if any(url.lower().rstrip(".,;:!?*_~") not in context_lower for url in urls):
-        reasons.append("url-not-in-context")
+    if urls:
+        # a book prints a long URL over two lines with a trailing backslash, and a model may write
+        # %28 as "(" or %20 as a space; compare the URL with the context read the same way
+        context_forms = [form.lower() for form in _context_forms(context_text)]
+        if any(not _url_in_context(url, context_forms) for url in urls):
+            reasons.append("url-not-in-context")
     return FilterResult(BLOCKED if reasons else answer, bool(reasons), reasons)
 
 
