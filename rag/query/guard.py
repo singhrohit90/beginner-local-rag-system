@@ -42,6 +42,7 @@ risky piece was released before it was complete and judged.
 import html
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Dict, List, Sequence, Tuple
 from urllib.parse import unquote
 
@@ -148,20 +149,40 @@ def _as_a_renderer_reads_it(text: str) -> str:
 
 # A shell-style backslash at the end of a line inside a URL's path. Only the path is joined: joining
 # inside the host would let "http://good.com" + "\" + ".evil.com" read as a host the book never printed.
-_PATH_CONTINUATION = re.compile(r"(https?://[^\s/\\]+/\S*?)\s*\\[ \t]*\r?\n\s*", re.IGNORECASE)
+_LINE_BREAK = re.compile(r"\s*\\[ \t]*\r?\n\s*")
+_URL_PATH_START = re.compile(r"https?://[^\s/\\]+/", re.IGNORECASE)
+_JOIN_LIMIT = 400_000  # the passages are far smaller; a bigger context is compared as written
 
 
-def _context_forms(context_text: str) -> List[str]:
-    joined = context_text
-    while True:
-        again = _PATH_CONTINUATION.sub(r"\1", joined)
-        if again == joined:
-            break
-        joined = again
-    return [context_text, joined, unquote(context_text), unquote(joined)]
+def _join_path_continuations(text: str) -> str:
+    """One left-to-right pass: drop a backslash line break when the token before it is a URL that is
+    already past its host. Linear in the text, whatever the text contains."""
+    if len(text) > _JOIN_LIMIT:
+        return text
+    out: List[str] = []
+    last = 0
+    in_url = False  # the previous break was joined, so the text after it is still that URL
+    for m in _LINE_BREAK.finditer(text):
+        before = text[last:m.start()]
+        out.append(before)
+        runs = before.split()
+        if not (in_url and len(runs) <= 1 and not before[:1].isspace()):
+            in_url = bool(runs) and _URL_PATH_START.match(runs[-1]) is not None
+        if not in_url:
+            out.append(m.group(0))
+        last = m.end()
+    out.append(text[last:])
+    return "".join(out)
 
 
-def _url_in_context(url: str, context_forms: List[str]) -> bool:
+@lru_cache(maxsize=8)  # a streamed answer is judged many times against the same context
+def _context_forms(context_text: str) -> Tuple[str, ...]:
+    joined = _join_path_continuations(context_text)
+    forms = (context_text, joined, unquote(context_text), unquote(joined))
+    return tuple(form.lower() for form in forms)
+
+
+def _url_in_context(url: str, context_forms: Sequence[str]) -> bool:
     url = url.lower().rstrip(".,;:!?*_~")
     return any(candidate in form for candidate in (url, unquote(url)) for form in context_forms)
 
@@ -180,7 +201,7 @@ def filter_output(answer: str, context_text: str) -> FilterResult:
     if urls:
         # a book prints a long URL over two lines with a trailing backslash, and a model may write
         # %28 as "(" or %20 as a space; compare the URL with the context read the same way
-        context_forms = [form.lower() for form in _context_forms(context_text)]
+        context_forms = _context_forms(context_text)
         if any(not _url_in_context(url, context_forms) for url in urls):
             reasons.append("url-not-in-context")
     return FilterResult(BLOCKED if reasons else answer, bool(reasons), reasons)
