@@ -146,11 +146,18 @@ def _as_a_renderer_reads_it(text: str) -> str:
     return _INVISIBLE.sub("", text)
 
 
-_LINE_CONTINUATION = re.compile(r"\s*\\[ \t]*\r?\n\s*")  # a shell-style backslash at the end of a line
+# A shell-style backslash at the end of a line inside a URL's path. Only the path is joined: joining
+# inside the host would let "http://good.com" + "\" + ".evil.com" read as a host the book never printed.
+_PATH_CONTINUATION = re.compile(r"(https?://[^\s/\\]+/\S*?)\s*\\[ \t]*\r?\n\s*", re.IGNORECASE)
 
 
 def _context_forms(context_text: str) -> List[str]:
-    joined = _LINE_CONTINUATION.sub("", context_text)
+    joined = context_text
+    while True:
+        again = _PATH_CONTINUATION.sub(r"\1", joined)
+        if again == joined:
+            break
+        joined = again
     return [context_text, joined, unquote(context_text), unquote(joined)]
 
 

