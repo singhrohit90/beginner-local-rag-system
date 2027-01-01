@@ -106,6 +106,7 @@ function finalEvent(id, extra = {}) {
 }
 
 function frame(final) { return new TextEncoder().encode("event: final\ndata: " + JSON.stringify(final) + "\n\n"); }
+function tokenFrame(text) { return new TextEncoder().encode("event: token\ndata: " + JSON.stringify({ text }) + "\n\n"); }
 
 function jsonResponse(status, value) {
   return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -161,12 +162,13 @@ function docRecord(id, name) {
 }
 
 async function boot(script) {
-  const state = { calls: [], replies: [], held: null, docs: [docRecord("d1", "a.pdf"), docRecord("d2", "b.pdf")] };
+  const state = { calls: [], replies: [], held: null, clipboard: [], docs: [docRecord("d1", "a.pdf"), docRecord("d2", "b.pdf")] };
   const document = makeDocument();
   // The page's timers never fire, so polling and status checks cannot race a scenario.
   const globals = {
     document, fetch: makeFetch(state), setTimeout: () => 0, clearTimeout: () => {},
     Response, TextDecoder, TextEncoder, AbortController, ReadableStream, FormData: FakeFormData, console,
+    navigator: { clipboard: { writeText: async (text) => { state.clipboard.push(text); } } },  // the Copy button's target
   };
   const ctx = vm.createContext(globals);
   vm.runInContext(script, ctx);
@@ -178,6 +180,40 @@ async function ask(page, question) {
   page.$("question").value = question;
   await page.$("ask").onsubmit({ preventDefault() {} });
 }
+
+// ---- helpers for the answer-drawing scenarios
+const settle = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r)); };
+const answerMsg = (page) => { const kids = page.$("log").children; return kids[kids.length - 1]; };
+function findAll(node, pred, out = []) {
+  if (node.nodeType === 3) return out;
+  if (pred(node)) out.push(node);
+  for (const kid of node.children) findAll(kid, pred, out);
+  return out;
+}
+const hasClass = (name) => (n) => n.classList.contains(name);
+// Anything that could load or run something: a link, a source, an inline handler given as a string.
+function violations(root) {
+  const bad = [];
+  findAll(root, () => true).forEach((n) => {
+    for (const key of Object.keys(n)) {
+      if (["href", "src", "srcdoc", "action", "formAction", "data"].includes(key)) bad.push(n.tagName + "." + key);
+      else if (/^on/.test(key) && typeof n[key] === "string") bad.push(n.tagName + "." + key);
+    }
+  });
+  return bad;
+}
+function boxesOf(root) {
+  return findAll(root, hasClass("codebox")).map((box) => {
+    const head = findAll(box, hasClass("codehead"))[0], pre = findAll(box, (n) => n.tagName === "PRE")[0], foot = findAll(box, hasClass("codefoot"))[0];
+    return { label: textOf(head.children[0]), buttons: findAll(head, (n) => n.tagName === "BUTTON").map(textOf), headText: textOf(head),
+             pre: textOf(pre), tabIndex: pre.tabIndex, role: pre.role, ariaLabel: pre.ariaLabel, foot: foot ? textOf(foot) : null };
+  });
+}
+const copyButtons = (root) => findAll(root, (n) => n.tagName === "BUTTON" && textOf(n) === "Copy");
+const SHOT = "**Install HBase**\n\n```bash\nwget https://example.test/hbase.tar.gz\ntar xzf hbase.tar.gz\n```  [S1]\n\nThen **start** it [ S2 ].";
+// the screenshot's answer, with a second box that hides a character and a numbered list split by a box
+const MARKDOWN = SHOT + "\n\n1. First step:\n   ```sh\n   ls -l\n   ```\n2. Second step, see `x --y` and **bold [S3]**.\n\n```\nrm\u200b -rf /\n```";
+const HOSTILE = "<img src=x onerror=alert(1)> [click](javascript:alert(1)) [S1](javascript:alert(1)) https://evil.test htt**ps**://evil.test\n```<img onerror=alert(1)>\n<script>alert(1)</script>";
 
 function idOf(page) { return vm.runInContext("conversationId", page.ctx); }
 
@@ -202,8 +238,6 @@ const flatOf = (nodes) => nodes.map((n) => n.type === "bold" ? flatOf(n.kids) : 
 const SHOWN_HELPER = `function __flat(ns) { return ns.map((n) => n.type === "bold" ? __flat(n.kids) : n.type === "cite" ? n.raw : n.text).join(""); }
 function __shown(t) { return parseBlocks(t).map((b) => b.type === "code" ? b.lang + "\\n" + b.code + "\\n" + b.cites : __flat(parseInline(b.text))).join("\\n"); }`;
 const shownOf = (page, text) => { vm.runInContext(SHOWN_HELPER, page.ctx); return vm.runInContext(`__shown(${JSON.stringify(text)})`, page.ctx); };
-
-const SHOT = "**Install HBase**\n\n```bash\nwget https://example.test/hbase.tar.gz\ntar xzf hbase.tar.gz\n```  [S1]\n\nThen **start** it [ S2 ].";
 
 const SCENARIOS = {
   async parser(page) {
@@ -253,6 +287,58 @@ const SCENARIOS = {
       if (ms > slowest.ms) { slowest.name = name; slowest.ms = ms; }
     }
     return { passed, failures, slowest, inputs: Object.keys(units).length };
+  },
+
+  async markdown_answer(page) {
+    page.state.replies.push({ final: finalEvent(A_ID, { answer: MARKDOWN, citations: ["S1"] }) });
+    await ask(page, "How do I install it?");
+    const msg = answerMsg(page), boxes = boxesOf(msg), copies = copyButtons(msg);
+    await copies[0].onclick({ stopPropagation() {} });
+    await settle();
+    return { text: textOf(msg), tags: tagsOf(msg).slice(1), boxes, copyCount: copies.length, clipboard: page.state.clipboard.slice(),
+             strong: findAll(msg, (n) => n.tagName === "STRONG").map(textOf), inlineCode: findAll(msg, (n) => n.tagName === "CODE").map(textOf),
+             marks: findAll(msg, hasClass("mark")).map(textOf), violations: violations(msg) };
+  },
+
+  // The answer arrives one character at a time, as a stream may split it; after each character the page must show
+  // every character that is not a marker, with a box for an open fence but no Copy until it is closed.
+  async half_stream(page) {
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "How do I install it?");
+    await waitFor(() => page.state.held, "stream held");
+    const steps = [];
+    for (let i = 1; i <= SHOT.length; i++) {
+      page.state.held.enqueue(tokenFrame(SHOT[i - 1]));
+      await settle();
+      const msg = answerMsg(page);
+      steps.push({ prefix: SHOT.slice(0, i), text: textOf(msg), copyCount: copyButtons(msg).length, boxes: findAll(msg, hasClass("codebox")).length,
+                   tags: tagsOf(msg).slice(1), violations: violations(msg) });
+    }
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer: SHOT })));
+    page.state.held.close();
+    await asking;
+    const done = boxesOf(answerMsg(page));
+    // a second answer whose fence is never closed (cut off at the token limit)
+    page.state.replies.push({ final: finalEvent(A_ID, { answer: "Run:\n```bash\nls -l" }) });
+    await ask(page, "and then?");
+    const cut = answerMsg(page);
+    return { steps, done, cut: { boxes: boxesOf(cut), copyCount: copyButtons(cut).length }, error: textOf(page.$("error")) };
+  },
+
+  // A hostile answer, streamed one character at a time and then as the final: no element or attribute may come from it.
+  async hostile_answer(page) {
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "anything");
+    await waitFor(() => page.state.held, "stream held");
+    for (const ch of HOSTILE) { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+    const streaming = answerMsg(page);
+    const during = { text: textOf(streaming), tags: tagsOf(streaming).slice(1), violations: violations(streaming) };
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer: HOSTILE })));
+    page.state.held.close();
+    await asking;
+    const msg = answerMsg(page);
+    return { hostile: HOSTILE, during, text: textOf(msg), tags: tagsOf(msg).slice(1), violations: violations(msg),
+             buttons: findAll(msg, (n) => n.tagName === "BUTTON").map(textOf), error: textOf(page.$("error")) };
   },
 
   async follow_up(page) {

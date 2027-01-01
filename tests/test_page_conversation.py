@@ -239,3 +239,66 @@ def test_the_answer_parser_passes_its_checks_and_stays_linear(tmp_path):
     assert obs["failures"] == []
     assert obs["passed"] == 12  # the twelve checks of the prototype
     assert obs["inputs"] == 14 and obs["slowest"]["ms"] < 3000, obs["slowest"]  # 14 crafted 200 KB inputs; the prototype's worst was 74 ms
+
+
+# ---- the answer drawn as blocks: code boxes, and nothing interactive made from the model's text -------------
+
+DRAWN_TAGS = {"DIV", "SPAN", "BR", "SMALL", "STRONG", "CODE", "PRE", "BUTTON"}
+WGET = "wget https://example.test/hbase.tar.gz\ntar xzf hbase.tar.gz"
+
+
+def test_an_answer_shows_code_in_a_box_with_a_copy_button(tmp_path):
+    obs = run_harness(tmp_path, "markdown_answer")
+    bash, sh, hidden = obs["boxes"]
+    assert bash["label"] == "bash" and bash["pre"] == WGET and bash["buttons"] == ["Copy"]
+    assert bash["foot"] == "Source: [S1]"  # the citation after the closing fence moved to the box
+    assert bash["tabIndex"] == 0 and bash["role"] == "region" and bash["ariaLabel"] == "bash code"
+    assert sh["label"] == "sh" and sh["pre"] == "ls -l"  # the fence inside a numbered list lost its indent
+    assert obs["marks"] == ["1. ", "2. "]  # a list split by a box does not restart at 1
+    assert hidden["label"] == "code" and hidden["buttons"] == [] and "Contains hidden characters" in hidden["headText"]
+    assert obs["copyCount"] == 2 and obs["clipboard"] == [WGET]  # the code only, with no final line break
+    assert obs["strong"] == ["Install HBase", "start", "bold [S3]"] and "x --y" in obs["inlineCode"]
+    assert set(obs["tags"]) <= DRAWN_TAGS and obs["violations"] == []
+
+
+def _without_markers(text: str) -> str:
+    return re.sub(r"[\s*`]", "", text)
+
+
+def _is_subsequence(small: str, big: str) -> bool:
+    it = iter(big)
+    return all(ch in it for ch in small)
+
+
+def test_a_half_streamed_answer_never_loses_text_or_breaks_the_page(tmp_path):
+    obs = run_harness(tmp_path, "half_stream")
+    steps = obs["steps"]
+    assert len(steps) > 100
+    closing = steps[-1]["prefix"].index("```  [S1]") + len("```  [S1]")
+    for step in steps:
+        prefix = step["prefix"]
+        assert _is_subsequence(_without_markers(prefix), _without_markers(step["text"])), prefix  # no character lost
+        assert set(step["tags"]) <= DRAWN_TAGS and step["violations"] == [], prefix
+        assert step["copyCount"] <= 1
+        if "```" in prefix and prefix.count("```") == 1:
+            assert step["boxes"] == 1 and step["copyCount"] == 0, prefix  # an open fence is a box with no Copy yet
+        if len(prefix) >= closing:
+            assert step["boxes"] == 1 and step["copyCount"] == 1, prefix
+    assert [b["label"] for b in obs["done"]] == ["bash"] and obs["done"][0]["buttons"] == ["Copy"]
+    cut = obs["cut"]  # a fence never closed: still a box, Copy and a note once the answer is final
+    assert cut["copyCount"] == 1 and len(cut["boxes"]) == 1 and cut["boxes"][0]["pre"] == "ls -l"
+    assert "This code block was not closed" in cut["boxes"][0]["foot"]
+    assert obs["error"] == ""
+
+
+def test_a_hostile_answer_makes_no_element_link_or_handler(tmp_path):
+    obs = run_harness(tmp_path, "hostile_answer")
+    for shown in (obs["during"], obs):
+        assert set(shown["tags"]) <= DRAWN_TAGS, shown["tags"]
+        assert shown["violations"] == []  # no href, src or on... string on any node
+        for literal in ("<img src=x onerror=alert(1)>", "[click](javascript:alert(1))", "[S1](javascript:alert(1))",
+                        "htt**ps**://evil.test", "<img onerror=alert(1)>", "<script>alert(1)</script>"):
+            assert literal in shown["text"], literal
+        assert shown["text"].count("https://evil.test") == 1  # the split URL was not put back together
+    assert set(obs["buttons"]) <= {"Copy"}  # the only thing in an answer one can press
+    assert obs["error"] == ""

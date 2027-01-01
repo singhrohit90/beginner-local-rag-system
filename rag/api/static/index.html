@@ -8,10 +8,13 @@
   :root {
     --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5d6677; --line: #dde1e8;
     --accent: #2f5fd0; --good: #1c7a46; --bad: #b3261e; --warn: #8a5a00;
+    --code-bg: #f0f2f6; --code-head: #e4e8ef; --code-line: #7c8699;
   }
   @media (prefers-color-scheme: dark) {
     :root { --bg: #14171d; --panel: #1c212b; --text: #e6e9ef; --muted: #99a2b3; --line: #2c3340;
-            --accent: #7da2ff; --good: #5fcf92; --bad: #ff8a80; --warn: #e8b64a; }
+            --accent: #7da2ff; --good: #5fcf92; --bad: #ff8a80; --warn: #e8b64a;
+            --code-bg: #0f1218; --code-head: #232936; --code-line: #6b7588; }
+    button.primary { color: #14171d; }  /* white on this blue is 2.48:1; this is 7.25:1 */
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); }
@@ -27,7 +30,21 @@
   #chat { display: flex; flex-direction: column; }
   #log { flex: 1; overflow: auto; }
   .msg { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; }
-  .q { background: var(--bg); } .a { border: 1px solid var(--line); cursor: pointer; }
+  .q { background: var(--bg); } .a { border: 1px solid var(--line); cursor: pointer; white-space: normal; }
+  .para, .item, .hd { white-space: pre-wrap; margin: 0 0 6px; overflow-wrap: anywhere; }
+  .hd { font-weight: 600; }
+  .item { padding-left: 1.6em; text-indent: -1.6em; }
+  .item.d1 { margin-left: 1em; } .item.d2 { margin-left: 2em; } .item.d3 { margin-left: 3em; }
+  .item .mark { display: inline-block; min-width: 1.6em; text-indent: 0; color: var(--muted); }
+  .a code { font: 12.5px/1.4 ui-monospace, monospace; background: var(--code-bg); padding: 0 4px; border-radius: 4px; }
+  .cite { color: var(--accent); }
+  .codebox { margin: 6px 0 8px; border: 1px solid var(--code-line); border-radius: 6px; overflow: hidden; background: var(--code-bg); cursor: auto; }
+  .codehead { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 6px 2px 10px; background: var(--code-head); color: var(--muted); font-size: 12px; }
+  .codehead button { padding: 1px 8px; font-size: 12px; background: var(--code-head); color: var(--accent); border-color: var(--code-line); }
+  .codebox pre { margin: 0; padding: 8px 10px; overflow-x: auto; white-space: pre; font: 12.5px/1.45 ui-monospace, monospace; color: var(--text); }
+  .codebox pre:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .a .codebox code { background: none; padding: 0; font: inherit; }
+  .codefoot { padding: 2px 10px; background: var(--code-head); color: var(--muted); font-size: 12px; }
   .a.sel { border-color: var(--accent); }
   .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); margin-right: 4px; }
   .tag.bad { color: var(--bad); border-color: var(--bad); } .tag.warn { color: var(--warn); border-color: var(--warn); }
@@ -234,6 +251,76 @@ function parseInline(text, inBold = false) {
   return out;
 }
 
+// ---- Drawing the parsed answer: DOM nodes come only from el() and text, never from markup. The model's URLs
+// stay plain text inside the boxes; the only things an answer can make interactive are Copy and (once the
+// sources are known) citations that name a source of this answer.
+const HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/;
+
+function citeNodes(n, cx) {
+  return [el("span", { class: "cite" }, n.raw)];
+}
+
+function inlineNodes(nodes, cx) {
+  const out = [];
+  for (const n of nodes) {
+    if (n.type === "text") out.push(n.text);
+    else if (n.type === "code") out.push(el("code", {}, n.text));
+    else if (n.type === "bold") out.push(el("strong", {}, ...inlineNodes(n.kids, cx)));
+    else out.push(...citeNodes(n, cx));
+  }
+  return out;
+}
+
+function codeBox(b, final, cx) {
+  const label = b.lang || "code", copyText = b.code.replace(/\n+$/, "");  // no final line break: a paste must not run by itself
+  const pre = el("pre", { tabIndex: 0, role: "region", ariaLabel: label + " code" }, el("code", {}, b.code));
+  const head = el("div", { class: "codehead" }, el("span", {}, label));
+  if (HIDDEN_CHARS.test(b.code)) head.append(el("span", {}, "Contains hidden characters"));  // a copy could differ from what is shown
+  else if (b.closed || final) {
+    const copy = el("button", { type: "button", textContent: "Copy", title: "Copy the code only", ariaLabel: "Copy " + label + " code" });
+    const say = (text) => { copy.textContent = text; setTimeout(() => { copy.textContent = "Copy"; }, 2000); };
+    copy.onclick = async (e) => {
+      e.stopPropagation();
+      try { await navigator.clipboard.writeText(copyText); say("Copied"); }
+      catch (_) {  // no clipboard here (for instance a plain http host name): select the code instead
+        try { const r = document.createRange(); r.selectNodeContents(pre); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch (__) {}
+        say("Press Ctrl+C");
+      }
+    };
+    head.append(copy);
+  }
+  const box = el("div", { class: "codebox" }, head, pre);
+  const foot = [];
+  if (b.cites) foot.push("Source: ", ...inlineNodes(parseInline(b.cites), cx));
+  if (final && !b.closed) foot.push(el("span", {}, (foot.length ? " · " : "") + "This code block was not closed; the answer may be cut off."));
+  if (foot.length) box.append(el("div", { class: "codefoot" }, ...foot));
+  return box;
+}
+
+function blockNode(b, final, cx) {
+  if (b.type === "code") return codeBox(b, final, cx);
+  const kids = inlineNodes(parseInline(b.text), cx);
+  if (b.type === "heading") return el("div", { class: "hd" }, ...kids);
+  if (b.type === "item") return el("div", { class: "item d" + b.depth }, el("span", { class: "mark" }, b.marker + " "), ...kids);
+  return el("div", { class: "para" }, ...kids);
+}
+
+// view = { body, keys }: one element per block. While streaming only the blocks from the first changed one on are
+// drawn again, so finished boxes keep their selection and scroll; the final answer is drawn from scratch.
+function drawAnswer(view, text, final, cx) {
+  try {
+    if (final) { view.body.replaceChildren(); view.keys = []; }
+    const blocks = parseBlocks(text), keys = blocks.map((b) => JSON.stringify(b));
+    let keep = 0;
+    while (keep < keys.length && keep < view.keys.length && keys[keep] === view.keys[keep]) keep++;
+    while (view.body.children.length > keep) view.body.children[view.body.children.length - 1].remove();
+    for (let i = keep; i < blocks.length; i++) view.body.append(blockNode(blocks[i], final, cx));
+    view.keys = keys;
+  } catch (_) {  // whatever went wrong, the reader still gets the whole text
+    view.body.replaceChildren(el("div", { class: "para" }, text)); view.keys = [];
+  }
+}
+
 // A long text is shown short with a "more" button that opens the whole of it (and "less" closes it).
 function longText(text, limit = 240) {
   const box = el("span");
@@ -407,15 +494,16 @@ $("ask").onsubmit = async (e) => {
   try {
     const about = $("mode").value === "about";  // compare or describe the documents, from their profiles
     const msg = el("div", { class: "msg a" });
-    const shown = document.createTextNode("");  // the answer as it arrives; text only, never markup
-    msg.append(shown);
+    const view = { body: el("div", { class: "answer" }), keys: [] };  // the answer as it arrives, drawn from parsed blocks; never markup
+    let streamed = "";
+    msg.append(view.body);
     $("log").append(msg);
     let r;
     try {
       if (about) {
         r = await api("/v1/ask-about", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, doc_ids: ids }), signal: ctl.signal });
       } else {
-        r = await askContent(question, ids, ctl.signal, (text) => { shown.data += text; msg.scrollIntoView({ block: "nearest" }); },
+        r = await askContent(question, ids, ctl.signal, (text) => { streamed += text; drawAnswer(view, streamed, false, null); msg.scrollIntoView({ block: "nearest" }); },
                              (note) => msg.before(el("div", { class: "meta" }, note)));
       }
     } catch (err) {
@@ -423,7 +511,7 @@ $("ask").onsubmit = async (e) => {
       // One bubble for the question's failure: the partial text (if any), a tag, and the reason, with the
       // reason folded behind "more" when it is long.
       showError(err.message);
-      msg.prepend(el("span", { class: "tag bad" }, shown.data ? "incomplete" : "no answer"), el("br"));
+      msg.prepend(el("span", { class: "tag bad" }, streamed ? "incomplete" : "no answer"), el("br"));
       msg.append(el("br"), longText(err.message));
       msg.scrollIntoView(); checkStatus();
       r = null;
@@ -433,7 +521,7 @@ $("ask").onsubmit = async (e) => {
       if (!about && r.conversation_id) conversationId = r.conversation_id;
       answers[r.query_id] = r;
       // the checked answer replaces what was streamed (they are the same unless the final check failed)
-      msg.replaceChildren(r.answer || "");
+      drawAnswer(view, r.answer || "", true, null);
       if (r.kind === "clarify") msg.prepend(el("small", { class: "meta" }, "clarifying question"), el("br"));
       if (r.replace) msg.prepend(el("span", { class: "tag bad" }, "replaced after the final check"), el("br"));
       if (r.blocked.length) msg.prepend(el("span", { class: "tag bad" }, "withheld: " + r.blocked.join(", ")), el("br"));
