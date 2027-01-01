@@ -109,10 +109,15 @@ BLOCKED = ("This answer was withheld by the output filter: it contained a link o
 
 # A renderer follows more than http(s) links: protocol-relative ones (//host/x) and other schemes
 # (ftp:, javascript:, data:) load or run just as well, so the URL check covers them too.
+# One character of a URL, or a balanced (...) group: a book writes "(Fossett)" inside a link, and the
+# text after the group must be compared too. A "(" with no closing ")" stays an ordinary character.
+_URL_CHAR = r"(?:\([^\s()]*\)|[^\s)\]>\"'])"
 _URL = re.compile(
-    r"https?://[^\s)\]>\"']+"
-    r"|(?<![:\w/])//[a-z0-9][\w-]*(?:\.[\w-]+)+[^\s)\]>\"']*"
-    r"|\b(?:ftp|ftps|file|javascript|vbscript|data):[^\s)\]>\"']+",
+    "|".join((
+        r"https?://" + _URL_CHAR + "+",
+        r"(?<![:\w/])//[a-z0-9][\w-]*(?:\.[\w-]+)+" + _URL_CHAR + "*",
+        r"\b(?:ftp|ftps|file|javascript|vbscript|data):" + _URL_CHAR + "+",
+    )),
     re.IGNORECASE,
 )
 # Any image whose target is not plain text we can check: inline with a link, reference style
@@ -150,25 +155,37 @@ def _as_a_renderer_reads_it(text: str) -> str:
 # inside the host would let "http://good.com" + "\" + ".evil.com" read as a host the book never printed.
 # The pattern starts at the backslash, so a long run of spaces is not rescanned from every position.
 _LINE_BREAK = re.compile(r"\\[ \t]*\r?\n\s*")
+_SCHEME = re.compile(r"https?://", re.IGNORECASE)
 _URL_PATH_START = re.compile(r"https?://[^\s/\\]+/", re.IGNORECASE)
 _JOIN_LIMIT = 400_000  # the passages are far smaller; a bigger context is compared as written
 
 
+def _ends_in_url_path(run: str, in_path_before: bool) -> bool:
+    """Whether the last URL that starts in `run` is past its host at the end of `run`; a run with no
+    URL start goes on as the joined URL before it (`in_path_before`)."""
+    last = None
+    for last in _SCHEME.finditer(run):
+        pass
+    if last is None:
+        return in_path_before
+    return _URL_PATH_START.match(run, last.start()) is not None
+
+
 def _join_path_continuations(text: str) -> str:
-    """One left-to-right pass: drop a backslash line break when the token before it is a URL that is
-    already past its host. Linear in the text, whatever the text contains."""
+    """One left-to-right pass: drop a backslash line break when the text before it ends in a URL that
+    is already past its host. Each run of text is looked at once, so it is linear whatever it holds."""
     if len(text) > _JOIN_LIMIT:
         return text
     out: List[str] = []
     last = 0
-    in_url = False  # the previous break was joined, so the text after it is still that URL
+    in_path = False
     for m in _LINE_BREAK.finditer(text):
         before = text[last:m.start()]
         runs = before.split()
-        if not (in_url and len(runs) <= 1 and not before[:1].isspace()):
-            in_url = bool(runs) and _URL_PATH_START.search(runs[-1]) is not None
-        out.append(before.rstrip() if in_url else before)
-        if not in_url:
+        # the first run after a joined break continues the same URL; a later run starts a new token
+        in_path = bool(runs) and _ends_in_url_path(runs[-1], in_path and len(runs) == 1)
+        out.append(before.rstrip() if in_path else before)
+        if not in_path:
             out.append(m.group(0))
         last = m.end()
     out.append(text[last:])
@@ -186,14 +203,17 @@ def _canon(text: str) -> str:
 
 
 def _context_forms(context_text: str) -> Tuple[str, ...]:
-    """The context as written and with URL line breaks joined, lower-cased, for `_url_in_context`."""
+    """The context as written and with URL line breaks joined, each also with %28 and %29 read as
+    parentheses, lower-cased, for `_url_in_context`."""
     joined = _join_path_continuations(context_text)
-    return tuple(_canon(form).lower() for form in (context_text, joined))
+    forms = (context_text, joined, _canon(context_text), _canon(joined))
+    return tuple(form.lower() for form in forms)
 
 
 def _url_in_context(url: str, context_forms: Sequence[str]) -> bool:
-    url = _canon(url).lower().rstrip(".,;:!?*_~")
-    return any(url in form for form in context_forms)
+    # the raw form too: a streamed URL that stops at "%2" is a prefix of "%28" only as written
+    url = url.lower().rstrip(".,;:!?*_~")
+    return any(candidate in form for candidate in (url, _canon(url)) for form in context_forms)
 
 
 def filter_output(answer: str, context_text: str,

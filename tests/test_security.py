@@ -298,3 +298,35 @@ def test_a_withheld_answer_saved_before_the_message_changed_is_still_neutralised
     from rag.query.history import HISTORY_WITHHELD, neutralize
     old = "This answer was withheld because it appeared to contain injected instructions."
     assert neutralize(old, 50) == HISTORY_WITHHELD
+
+
+def test_output_filter_compares_the_text_after_a_parenthesis_inside_a_link():
+    context = ("http://downloads.sourceforge.net/project/ganglia/ganglia%20monitoring%20core/"
+               "3.0.7%20%28Fossett%29/ganglia-3.0.7.tar.gz")
+    good = ("[get](http://downloads.sourceforge.net/project/ganglia/ganglia%20monitoring%20core/"
+            "3.0.7%20(Fossett)/ganglia-3.0.7.tar.gz)")
+    leak = good.replace("/ganglia-3.0.7.tar.gz)", "?leak=SECRET)")
+    assert not filter_output(good, context).blocked
+    assert "url-not-in-context" in filter_output(leak, context).reasons
+    assert "url-not-in-context" in filter_output("http://h.example/a(b?leak=SECRET", "http://h.example/a(b").reasons
+
+
+def test_output_filter_does_not_join_a_break_after_a_second_url_that_has_no_path_yet():
+    bs = chr(92)
+    context = ("wget http://a.example/x " + bs + "\n  http://good.example " + bs + "\n  .attacker.example\n")
+    assert "url-not-in-context" in filter_output("http://good.example.attacker.example", context).reasons
+    nested = "curl http://a.example/?u=http://good.example" + bs + "\n.attacker.example\n"
+    assert "url-not-in-context" in filter_output("http://good.example.attacker.example", nested).reasons
+
+
+def test_a_streamed_url_cut_inside_a_percent_code_is_not_withheld():
+    from rag.query.guard import StreamGuard
+    url = "http://h.example/" + "a" * 400 + "%28b%29/c"
+    context = "See " + url + " for details."
+    guard = StreamGuard(context)
+    cut = url.index("%28") + 2  # the first delta ends inside the percent code
+    released = guard.feed("See " + url[:cut])
+    released += guard.feed(url[cut:] + " for details.")
+    released += guard.finish()[0]
+    assert not guard.blocked
+    assert released == "See " + url + " for details."
