@@ -230,3 +230,12 @@ def test_the_page_matches_the_server_conversation_errors(tmp_path):
     page = page_text(tmp_path)
     for text in ("no such conversation", "conversation is full", "conversation is busy"):
         assert text in page
+
+
+# ---- the answer parser: code boxes and citations (blocks first, then inline) -----------------------------
+
+def test_the_answer_parser_passes_its_checks_and_stays_linear(tmp_path):
+    obs = run_harness(tmp_path, "parser")
+    assert obs["failures"] == []
+    assert obs["passed"] == 12  # the twelve checks of the prototype
+    assert obs["inputs"] == 14 and obs["slowest"]["ms"] < 3000, obs["slowest"]  # 14 crafted 200 KB inputs; the prototype's worst was 74 ms

@@ -6,6 +6,7 @@
 //
 // The fake DOM throws on any HTML insertion, so a scenario fails if the page ever builds markup from text.
 const vm = require("node:vm");
+const assert = require("node:assert");
 
 const A_ID = "a".repeat(32), B_ID = "b".repeat(32), C_ID = "c".repeat(32), D_ID = "d".repeat(32);
 const DETAIL_HINT = "Click an answer to see its passages and stage timings.";
@@ -191,7 +192,69 @@ function observe(page) {
   };
 }
 
+// The page's parser is plain data in, plain data out; call it inside the page's context and bring the result
+// back as JSON so it belongs to this realm.
+function inPage(page, expr) { return JSON.parse(vm.runInContext("JSON.stringify(" + expr + ")", page.ctx)); }
+const blocksOf = (page, text) => inPage(page, `parseBlocks(${JSON.stringify(text)})`);
+const inlineOf = (page, text) => inPage(page, `parseInline(${JSON.stringify(text)})`);
+const flatOf = (nodes) => nodes.map((n) => n.type === "bold" ? flatOf(n.kids) : n.type === "cite" ? n.raw : n.text).join("");
+// what the reader sees of a text, computed inside the page so a 200 KB input is one call
+const SHOWN_HELPER = `function __flat(ns) { return ns.map((n) => n.type === "bold" ? __flat(n.kids) : n.type === "cite" ? n.raw : n.text).join(""); }
+function __shown(t) { return parseBlocks(t).map((b) => b.type === "code" ? b.lang + "\\n" + b.code + "\\n" + b.cites : __flat(parseInline(b.text))).join("\\n"); }`;
+const shownOf = (page, text) => { vm.runInContext(SHOWN_HELPER, page.ctx); return vm.runInContext(`__shown(${JSON.stringify(text)})`, page.ctx); };
+
+const SHOT = "**Install HBase**\n\n```bash\nwget https://example.test/hbase.tar.gz\ntar xzf hbase.tar.gz\n```  [S1]\n\nThen **start** it [ S2 ].";
+
 const SCENARIOS = {
+  async parser(page) {
+    const failures = [];
+    let passed = 0;
+    const check = (name, fn) => { try { fn(); passed += 1; } catch (err) { failures.push(name + ": " + err.message); } };
+    const types = (t) => blocksOf(page, t).map((b) => b.type).join(",");
+    check("screenshot", () => {
+      const b = blocksOf(page, SHOT);
+      assert.equal(types(SHOT), "para,code,para");
+      assert.equal(b[1].lang, "bash"); assert.equal(b[1].cites, "[S1]"); assert.equal(b[1].closed, true);
+      assert.deepEqual(inlineOf(page, b[2].text).filter((x) => x.type === "cite")[0].labels, ["S2"]);
+    });
+    check("cite on next line", () => assert.equal(blocksOf(page, "```\na\n```\n[S1]")[0].cites, "[S1]"));
+    check("cite then prose", () => assert.equal(types("```\na\n```\n[S1] says so"), "code,para"));
+    check("unclosed fence", () => { const b = blocksOf(page, "hi\n```bash\nls"); assert.equal(b[1].closed, false); assert.equal(b[1].code, "ls"); });
+    check("every prefix parses, no text lost", () => {
+      for (let i = 0; i <= SHOT.length; i++) {
+        assert.equal(shownOf(page, SHOT.slice(0, i)).replace(/[\s*`]/g, ""), SHOT.slice(0, i).replace(/[\s*`]/g, ""));
+      }
+    });
+    check("odd label kept", () => assert.ok(shownOf(page, "```x <img onerror=1>\na\n```").includes("<img onerror=1>")));
+    check("indented fence in list", () => {
+      const b = blocksOf(page, "1. Do:\n   ```sh\n   ls\n     -l\n   ```\n2. Next");
+      assert.equal(b.map((x) => x.type).join(), "item,code,item"); assert.equal(b[1].code, "ls\n  -l"); assert.equal(b[2].marker, "2.");
+    });
+    check("split URL stays split", () => {
+      for (const t of ["htt**ps**://evil.test", "**https**://evil.test", "`https`://evil.test", "//**evil**.test", "**evil**.test",
+                       "CANARY**-7f**3a91", "**CANARY**-7f3a91", "**CANARY-**7f3a91"]) assert.equal(flatOf(inlineOf(page, t)), t);
+    });
+    check("bold variants", () => {
+      for (const t of ["**a**: b", "**a**", "(**a**)", "**a** [S1]", "**a**[S1]", "**a**."]) assert.ok(inlineOf(page, t).some((x) => x.type === "bold"), t);
+    });
+    check("lone markers literal", () => {
+      for (const t of ["**open", "a ** b", "`open", "2**3**4", "[S1](javascript:alert(1))", "[S1", "[x](https://e.test)"]) assert.equal(flatOf(inlineOf(page, t)), t);
+    });
+    check("cite followed by ( is not a link", () => assert.ok(!inlineOf(page, "[S1](javascript:x)").some((x) => x.type === "cite")));
+    check("list cite", () => assert.deepEqual(inlineOf(page, "[S1, S3]")[0].labels, ["S1", "S3"]));
+    // Crafted 200 KB inputs must stay linear: the prototype needed at most 74 ms each, the limit leaves a wide margin.
+    const units = { bold: "**", boldsp: " **a", tick: "`", ticksp: " `a", cite: "[S1", bracket: "[", fence: "```\n", fenceo: "```a b\n",
+                    item: "- a\n", spaces: " ", tail: "``` [S1] [S1", cites: "[S1] ", nl: "\n", mix: " **`[S1]`" };
+    const slowest = { name: "", ms: 0 };
+    for (const [name, unit] of Object.entries(units)) {
+      const text = unit.repeat(Math.ceil(200000 / unit.length)), started = process.hrtime.bigint();
+      shownOf(page, text);
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      if (ms > slowest.ms) { slowest.name = name; slowest.ms = ms; }
+    }
+    return { passed, failures, slowest, inputs: Object.keys(units).length };
+  },
+
   async follow_up(page) {
     page.state.replies.push({ final: finalEvent(A_ID) }, { final: finalEvent(A_ID, { turn: 2 }) });
     await ask(page, "How does replication survive a node failure?");
