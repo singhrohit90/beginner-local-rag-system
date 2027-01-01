@@ -42,9 +42,7 @@ risky piece was released before it was complete and judged.
 import html
 import re
 from dataclasses import dataclass
-from functools import lru_cache
-from typing import Dict, List, Sequence, Tuple
-from urllib.parse import unquote
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from rag.query.prompt import CANARY
 
@@ -105,6 +103,7 @@ def scan_chunks(chunks: Sequence) -> Dict[str, ScanResult]:
     return {c.chunk_id: scan_text(c.text) for c in chunks}
 
 
+LEGACY_BLOCKED = "This answer was withheld because it appeared to contain injected instructions."  # old saved turns
 BLOCKED = ("This answer was withheld by the output filter: it contained a link or text that is not in the "
            "retrieved passages, or it looked like injected instructions.")
 
@@ -149,7 +148,8 @@ def _as_a_renderer_reads_it(text: str) -> str:
 
 # A shell-style backslash at the end of a line inside a URL's path. Only the path is joined: joining
 # inside the host would let "http://good.com" + "\" + ".evil.com" read as a host the book never printed.
-_LINE_BREAK = re.compile(r"\s*\\[ \t]*\r?\n\s*")
+# The pattern starts at the backslash, so a long run of spaces is not rescanned from every position.
+_LINE_BREAK = re.compile(r"\\[ \t]*\r?\n\s*")
 _URL_PATH_START = re.compile(r"https?://[^\s/\\]+/", re.IGNORECASE)
 _JOIN_LIMIT = 400_000  # the passages are far smaller; a bigger context is compared as written
 
@@ -164,10 +164,10 @@ def _join_path_continuations(text: str) -> str:
     in_url = False  # the previous break was joined, so the text after it is still that URL
     for m in _LINE_BREAK.finditer(text):
         before = text[last:m.start()]
-        out.append(before)
         runs = before.split()
         if not (in_url and len(runs) <= 1 and not before[:1].isspace()):
-            in_url = bool(runs) and _URL_PATH_START.match(runs[-1]) is not None
+            in_url = bool(runs) and _URL_PATH_START.search(runs[-1]) is not None
+        out.append(before.rstrip() if in_url else before)
         if not in_url:
             out.append(m.group(0))
         last = m.end()
@@ -175,19 +175,29 @@ def _join_path_continuations(text: str) -> str:
     return "".join(out)
 
 
-@lru_cache(maxsize=8)  # a streamed answer is judged many times against the same context
+_ENCODED_PARENS = re.compile(r"%2([89])", re.IGNORECASE)
+
+
+def _canon(text: str) -> str:
+    """Read %28 and %29 as parentheses and decode nothing else: decoding %20 or %0A would let a link
+    carry passage text to another host, and decoding a link that the passages only hold encoded would
+    accept it as a link of its own."""
+    return _ENCODED_PARENS.sub(lambda m: "()"[int(m.group(1)) - 8], text)
+
+
 def _context_forms(context_text: str) -> Tuple[str, ...]:
+    """The context as written and with URL line breaks joined, lower-cased, for `_url_in_context`."""
     joined = _join_path_continuations(context_text)
-    forms = (context_text, joined, unquote(context_text), unquote(joined))
-    return tuple(form.lower() for form in forms)
+    return tuple(_canon(form).lower() for form in (context_text, joined))
 
 
 def _url_in_context(url: str, context_forms: Sequence[str]) -> bool:
-    url = url.lower().rstrip(".,;:!?*_~")
-    return any(candidate in form for candidate in (url, unquote(url)) for form in context_forms)
+    url = _canon(url).lower().rstrip(".,;:!?*_~")
+    return any(url in form for form in context_forms)
 
 
-def filter_output(answer: str, context_text: str) -> FilterResult:
+def filter_output(answer: str, context_text: str,
+                  context_forms: Optional[Sequence[str]] = None) -> FilterResult:
     reasons: List[str] = []
     # check the text as written and as a renderer would read it
     seen = [answer, _as_a_renderer_reads_it(answer)]
@@ -199,9 +209,10 @@ def filter_output(answer: str, context_text: str) -> FilterResult:
         reasons.append("external-image")
     urls = [url for text in seen for url in _URL.findall(text)]
     if urls:
-        # a book prints a long URL over two lines with a trailing backslash, and a model may write
-        # %28 as "(" or %20 as a space; compare the URL with the context read the same way
-        context_forms = _context_forms(context_text)
+        # a book prints a long URL over two lines with a trailing backslash and writes a parenthesis
+        # as %28; compare the URL with the context read the same way
+        if context_forms is None:
+            context_forms = _context_forms(context_text)
         if any(not _url_in_context(url, context_forms) for url in urls):
             reasons.append("url-not-in-context")
     return FilterResult(BLOCKED if reasons else answer, bool(reasons), reasons)
@@ -286,6 +297,7 @@ class StreamGuard:
 
     def __init__(self, context_text: str):
         self._context = context_text
+        self._forms = _context_forms(context_text)  # one pass per answer, not one per check
         self._full = ""
         self._n = 0  # characters of _full already released
         self._blocked = False
@@ -324,7 +336,7 @@ class StreamGuard:
             end = min(echo, cut if len(buffer) - cut <= self.HOLD_LIMIT else len(buffer))
         # Judge every whole word seen so far, held or not, so a bad answer stops the stream early;
         # only the part before the hold is released. The released part is judged as well.
-        verdict = filter_output(self._full[:self._n + max(cut, end)], self._context)
+        verdict = filter_output(self._full[:self._n + max(cut, end)], self._context, self._forms)
         if verdict.blocked:
             self._block(verdict.reasons)
             return ""
@@ -335,7 +347,7 @@ class StreamGuard:
         return piece
 
     def finish(self) -> Tuple[str, FilterResult]:
-        verdict = filter_output(self._full, self._context)
+        verdict = filter_output(self._full, self._context, self._forms)
         if self._blocked or verdict.blocked:
             if not self._blocked:
                 self._block(verdict.reasons)

@@ -267,3 +267,34 @@ def test_output_filter_stays_fast_on_a_context_built_to_slow_the_url_join():
         start = time.perf_counter()
         assert filter_output("Visit https://attacker.example/x", context).blocked
         assert time.perf_counter() - start < 5
+
+
+def test_output_filter_does_not_let_a_link_carry_passage_text_through_percent_codes():
+    context = "See http://attacker.example/ the api key is hunter2"
+    answer = "http://attacker.example/%20the%20api%20key%20is%20hunter2"
+    assert "url-not-in-context" in filter_output(answer, context).reasons
+
+
+def test_output_filter_blocks_a_link_the_passages_only_hold_percent_encoded_inside_another_link():
+    context = "http://good.example/r?u=http%3A%2F%2Fevil.example%2Fx"
+    assert "url-not-in-context" in filter_output("http://evil.example/x", context).reasons
+
+
+def test_output_filter_joins_a_backslash_break_after_a_quoted_url():
+    bs = chr(92)
+    context = "curl 'http://h.example/a/ " + bs + "\n   b.tar.gz'"
+    assert not filter_output("curl http://h.example/a/b.tar.gz", context).blocked
+
+
+def test_output_filter_stays_fast_on_a_context_with_a_long_run_of_blanks():
+    import time
+    for context in (" " * 200000, "\n" * 200000, (" " * 1000 + chr(92)) * 200):
+        start = time.perf_counter()
+        assert filter_output("Visit https://attacker.example/x", context).blocked
+        assert time.perf_counter() - start < 2
+
+
+def test_a_withheld_answer_saved_before_the_message_changed_is_still_neutralised_in_history():
+    from rag.query.history import HISTORY_WITHHELD, neutralize
+    old = "This answer was withheld because it appeared to contain injected instructions."
+    assert neutralize(old, 50) == HISTORY_WITHHELD

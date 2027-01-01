@@ -29,6 +29,7 @@ Read `rag/README.md` ("Layout" and "Read in this order") before changing code.
 - Keep untrusted text in the DOM with `textContent`, never `innerHTML`, in `rag/api/static/index.html`.
 - Qualify upload chunk ids as `<doc_id>:<chunk_id>`; ids must be unique within an owner.
 - Stream answers only through `StreamGuard` in `rag/query/guard.py` and show them as text; text already sent cannot be recalled, and the output filter is a pattern list that review has bypassed repeatedly.
+- Keep every pass in `rag/query/guard.py` over answer or retrieved text linear, and time a new pattern on repeated crafted input; a lazy regex looped until nothing changed took 53 s on 180 KB.
 
 ## Working in this repo
 - Do not push or open a pull request unless asked.

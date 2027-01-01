@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
 from rag.query.generate import _CITATION
-from rag.query.guard import BLOCKED, RULES, filter_output, scan_text
+from rag.query.guard import BLOCKED, LEGACY_BLOCKED, RULES, filter_output, scan_text
 
 HISTORY_WINDOW_TURNS = 6  # turns kept for the prompt (D3 provisional, pinned in Phase 2)
 HISTORY_BLOCK_MAX_WORDS = 400  # words in the whole rendered block, header and labels included
@@ -71,7 +71,7 @@ def neutralize(text: str, max_words: int) -> str:
        line, and text longer than max_words is cut and marked.
     Texts written to evade the scanner pass through unchanged apart from whitespace, so this is one
     layer of defence only."""
-    if text.strip() == BLOCKED:
+    if text.strip() in (BLOCKED, LEGACY_BLOCKED):
         return HISTORY_WITHHELD
     for name in scan_text(text).rules:
         text = RULES[name].sub(DEFANG_MARKER, text)
