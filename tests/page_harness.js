@@ -11,6 +11,8 @@ const assert = require("node:assert");
 const A_ID = "a".repeat(32), B_ID = "b".repeat(32), C_ID = "c".repeat(32), D_ID = "d".repeat(32);
 const DETAIL_HINT = "Click an answer to see its passages and stage timings.";
 
+const focused = { el: null };  // what focus() was last called on
+
 function textNode(data) { return { nodeType: 3, data: String(data), parentNode: null }; }
 
 class FakeElement {
@@ -50,7 +52,7 @@ class FakeElement {
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; }
   click() { if (this.onclick) return this.onclick({ stopPropagation() {}, preventDefault() {} }); }
   scrollIntoView() {}
-  focus() {}
+  focus() { focused.el = this; }
   requestSubmit() { if (this.onsubmit) return this.onsubmit({ preventDefault() {} }); }
   get textContent() { return textOf(this); }
   set textContent(value) { this.replaceChildren(); if (value !== "" && value != null) this.append(String(value)); }
@@ -90,7 +92,8 @@ function makeDocument() {
     },
     createElement(tag) { return new FakeElement(tag); },
     createTextNode(data) { return textNode(data); },
-    querySelectorAll() { return []; },
+    // only ".a" (the answers in the log) is ever asked for
+    querySelectorAll(selector) { return selector === ".a" ? findAll(this.getElementById("log"), (n) => n.classList.contains("a")) : []; },
   };
 }
 
@@ -326,19 +329,70 @@ const SCENARIOS = {
   },
 
   // A hostile answer, streamed one character at a time and then as the final: no element or attribute may come from it.
+  // The same strings are also the file name and the passage text of source S1, which the panel must show as text.
   async hostile_answer(page) {
+    const answer = "See [S1] and [S9]. " + HOSTILE;
+    const passage = { label: "S1", doc_name: HOSTILE, text: HOSTILE, page_start: 5, page_end: 6, score: 0.5, chunk_id: "c1" };
     page.state.replies.push({ hold: true });
     const asking = ask(page, "anything");
     await waitFor(() => page.state.held, "stream held");
-    for (const ch of HOSTILE) { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+    for (const ch of answer) { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
     const streaming = answerMsg(page);
-    const during = { text: textOf(streaming), tags: tagsOf(streaming).slice(1), violations: violations(streaming) };
-    page.state.held.enqueue(frame(finalEvent(A_ID, { answer: HOSTILE })));
+    const during = { text: textOf(streaming), tags: tagsOf(streaming).slice(1), violations: violations(streaming),
+                     buttons: findAll(streaming, (n) => n.tagName === "BUTTON").map(textOf) };
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer, passages: [passage], citations: ["S1"] })));
     page.state.held.close();
     await asking;
-    const msg = answerMsg(page);
+    const msg = answerMsg(page), panel = page.$("detail");
     return { hostile: HOSTILE, during, text: textOf(msg), tags: tagsOf(msg).slice(1), violations: violations(msg),
-             buttons: findAll(msg, (n) => n.tagName === "BUTTON").map(textOf), error: textOf(page.$("error")) };
+             buttons: findAll(msg, (n) => n.tagName === "BUTTON").map(textOf), error: textOf(page.$("error")),
+             panel: { text: textOf(panel), tags: tagsOf(panel).slice(1), violations: violations(panel) } };
+  },
+
+  // Citations are buttons only for labels that name a source of the same answer, and a button opens the card of ITS answer.
+  async citations(page) {
+    const passage = (label, doc, text, from = 539, to = 540) => ({ label, doc_name: doc, text, page_start: from, page_end: to, score: 0.7, chunk_id: doc + "#" + label });
+    const first = { answer: "Copies live on nodes [ S1 ] and maybe [S9].\n\n```bash\nls\n```  [S2, S1]", citations: [],
+                    passages: [passage("S1", "one.pdf", "PASSAGE ONE-S1"), passage("S2", "one.pdf", "PASSAGE ONE-S2"), passage("S3", "one.pdf", "PASSAGE ONE-S3", 7, 7)] };
+    const second = { answer: "Another answer cites [S1].", citations: ["S1"], passages: [passage("S1", "two.pdf", "PASSAGE TWO-S1", 12, 12), passage("S2", "two.pdf", "PASSAGE TWO-S2")] };
+    const buttonsOf = (root) => findAll(root, (n) => n.tagName === "BUTTON" && n.classList.contains("cite"));
+    const panelOf = () => {
+      const panel = page.$("detail");
+      return { text: textOf(panel), summaries: findAll(panel, (n) => n.tagName === "SUMMARY").map(textOf),
+               cards: findAll(panel, hasClass("source")).map((c) => ({ text: textOf(c), cited: c.classList.contains("cited"), hl: c.classList.contains("hl"),
+                                                                       folded: (() => { for (let p = c.parentNode; p; p = p.parentNode) if (p.tagName === "DETAILS" && !p.open) return true; return false; })() })),
+               backButtons: findAll(panel, (n) => n.tagName === "BUTTON" && textOf(n) === "Back to answer").length };
+    };
+
+    // 1. while the answer streams: citations are styled text, the panel says sources are coming
+    page.state.replies.push({ hold: true });
+    page.state.held = null;
+    const asking = ask(page, "first question");
+    await waitFor(() => page.state.held, "stream held");
+    for (const ch of "See [S1] now") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+    const streaming = { buttons: buttonsOf(answerMsg(page)).length, spans: findAll(answerMsg(page), (n) => n.tagName === "SPAN" && n.classList.contains("cite")).map(textOf),
+                        panel: textOf(page.$("detail")) };
+    page.state.held.enqueue(frame(finalEvent(A_ID, first)));
+    page.state.held.close();
+    await asking;
+    const msg1 = answerMsg(page);
+    const afterFirst = { buttons: buttonsOf(msg1).map((b) => ({ text: textOf(b), title: b.title, aria: b.ariaLabel })), text: textOf(msg1), panel: panelOf(),
+                         violations: violations(msg1) };
+
+    // 2. a second answer; its own panel shows the second answer's sources
+    page.state.replies.push({ final: finalEvent(A_ID, second) });
+    await ask(page, "second question");
+    const msg2 = answerMsg(page);
+    const afterSecond = { buttons: buttonsOf(msg2).map(textOf), panel: panelOf() };
+
+    // 3. a button of the FIRST answer opens the first answer's S1, and Back returns to the button
+    const button = buttonsOf(msg1).find((b) => textOf(b) === "[S1]");
+    button.onclick({ stopPropagation() {} });
+    const opened = { panel: panelOf(), focusedText: focused.el ? textOf(focused.el) : null, msg1Selected: msg1.classList.contains("sel"), msg2Selected: msg2.classList.contains("sel") };
+    const back = findAll(page.$("detail"), (n) => n.tagName === "BUTTON" && textOf(n) === "Back to answer")[0];
+    back.onclick({ stopPropagation() {} });
+    const backToButton = focused.el === button;
+    return { streaming, afterFirst, afterSecond, opened, backToButton };
   },
 
   async follow_up(page) {

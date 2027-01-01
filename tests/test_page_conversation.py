@@ -300,5 +300,36 @@ def test_a_hostile_answer_makes_no_element_link_or_handler(tmp_path):
                         "htt**ps**://evil.test", "<img onerror=alert(1)>", "<script>alert(1)</script>"):
             assert literal in shown["text"], literal
         assert shown["text"].count("https://evil.test") == 1  # the split URL was not put back together
-    assert set(obs["buttons"]) <= {"Copy"}  # the only thing in an answer one can press
+    assert obs["during"]["buttons"] == []  # while streaming there are no sources, so a citation is not pressable
+    assert sorted(obs["buttons"]) == ["Copy", "[S1]"]  # Copy and the one citation that names a source; [S9] and [S1](...) are text
     assert obs["error"] == ""
+    # the same strings as a file name and as passage text: shown as text in the panel, and nothing made from them
+    panel = obs["panel"]
+    assert panel["violations"] == [] and not {"IMG", "SCRIPT", "A", "IFRAME"} & set(panel["tags"])
+    assert panel["text"].count("<img src=x onerror=alert(1)>") == 2 and "<script>alert(1)</script>" in panel["text"]
+
+
+def test_a_citation_is_a_button_only_for_a_source_of_the_same_answer(tmp_path):
+    obs = run_harness(tmp_path, "citations")
+    # streaming: styled text, and the panel does not show the previous answer's sources under the new question
+    assert obs["streaming"]["buttons"] == 0 and obs["streaming"]["spans"] == ["[S1]"]
+    assert obs["streaming"]["panel"] == "Sources appear when the answer is complete."
+    first = obs["afterFirst"]
+    # "[ S1 ]" and the footer's "[S2, S1]" count as citations; [S9] names nothing, so it stays text
+    assert [b["text"] for b in first["buttons"]] == ["[S1]", "[S2]", "[S1]"]
+    assert first["buttons"][0]["title"] == "Source S1: one.pdf, PDF pages 539-540" == first["buttons"][0]["aria"]
+    assert "[S9]" in first["text"] and first["violations"] == []
+    panel = first["panel"]
+    assert "cited: S1, S2" in panel["text"]  # read by the page's parser; the server's own list for this answer was empty
+    assert [c["cited"] for c in panel["cards"]] == [True, True, False]
+    assert panel["cards"][2]["folded"] and not panel["cards"][0]["folded"]  # not cited: folded; cited: open
+    assert "Also sent to the model, not cited (1)" in panel["summaries"] and "Pipeline details" in panel["summaries"]
+    assert all("one.pdf" in c["text"] for c in panel["cards"])  # the document name is always shown
+    # a second answer has its own sources
+    assert obs["afterSecond"]["buttons"] == ["[S1]"] and "PASSAGE TWO-S1" in obs["afterSecond"]["panel"]["text"]
+    # S1 of the first answer, pressed after the second was asked, opens the first answer's S1
+    opened = obs["opened"]
+    assert "PASSAGE ONE-S1" in opened["panel"]["text"] and "PASSAGE TWO" not in opened["panel"]["text"]
+    assert opened["panel"]["cards"][0]["hl"] and "PASSAGE ONE-S1" in opened["focusedText"]
+    assert opened["msg1Selected"] and not opened["msg2Selected"]
+    assert opened["panel"]["backButtons"] == 3 and obs["backToButton"] is True

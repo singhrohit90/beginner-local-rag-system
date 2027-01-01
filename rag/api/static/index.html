@@ -38,6 +38,11 @@
   .item .mark { display: inline-block; min-width: 1.6em; text-indent: 0; color: var(--muted); }
   .a code { font: 12.5px/1.4 ui-monospace, monospace; background: var(--code-bg); padding: 0 4px; border-radius: 4px; }
   .cite { color: var(--accent); }
+  button.cite { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
+  .passage.hl { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+  .passage:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
+  #detail details > summary { cursor: pointer; margin: 6px 0; }
+  #detail details details > summary { margin: 4px 0 0; }
   .codebox { margin: 6px 0 8px; border: 1px solid var(--code-line); border-radius: 6px; overflow: hidden; background: var(--code-bg); cursor: auto; }
   .codehead { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 6px 2px 10px; background: var(--code-head); color: var(--muted); font-size: 12px; }
   .codehead button { padding: 1px 8px; font-size: 12px; background: var(--code-head); color: var(--accent); border-color: var(--code-line); }
@@ -126,7 +131,7 @@
   </section>
 
   <section>
-    <h2>What the pipeline saw</h2>
+    <h2>Sources</h2>
     <div id="detail" class="meta">Click an answer to see its passages and stage timings.</div>
   </section>
 </main>
@@ -255,10 +260,6 @@ function parseInline(text, inBold = false) {
 // stay plain text inside the boxes; the only things an answer can make interactive are Copy and (once the
 // sources are known) citations that name a source of this answer.
 const HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/;
-
-function citeNodes(n, cx) {
-  return [el("span", { class: "cite" }, n.raw)];
-}
 
 function inlineNodes(nodes, cx) {
   const out = [];
@@ -491,6 +492,7 @@ $("ask").onsubmit = async (e) => {
   const mine = epoch, ctl = new AbortController(); inflight = ctl;
   const asked = el("div", { class: "msg q" }, question, el("br"), el("small", { class: "meta" }, "asked of: " + scopeLabel()));
   $("log").append(asked);
+  $("detail").replaceChildren(DETAIL_WAIT); cardMap = new Map(); lastCite = null;  // the panel must not show the previous answer's sources under this question
   try {
     const about = $("mode").value === "about";  // compare or describe the documents, from their profiles
     const msg = el("div", { class: "msg a" });
@@ -514,6 +516,7 @@ $("ask").onsubmit = async (e) => {
       msg.prepend(el("span", { class: "tag bad" }, streamed ? "incomplete" : "no answer"), el("br"));
       msg.append(el("br"), longText(err.message));
       msg.scrollIntoView(); checkStatus();
+      $("detail").replaceChildren(DETAIL_HINT);
       r = null;
     }
     if (mine !== epoch) return;
@@ -521,12 +524,12 @@ $("ask").onsubmit = async (e) => {
       if (!about && r.conversation_id) conversationId = r.conversation_id;
       answers[r.query_id] = r;
       // the checked answer replaces what was streamed (they are the same unless the final check failed)
-      drawAnswer(view, r.answer || "", true, null);
+      drawAnswer(view, r.answer || "", true, answerContext(msg, r));
       if (r.kind === "clarify") msg.prepend(el("small", { class: "meta" }, "clarifying question"), el("br"));
       if (r.replace) msg.prepend(el("span", { class: "tag bad" }, "replaced after the final check"), el("br"));
       if (r.blocked.length) msg.prepend(el("span", { class: "tag bad" }, "withheld: " + r.blocked.join(", ")), el("br"));
       if (r.abstained) msg.prepend(el("span", { class: "tag warn" }, "abstained"), el("br"));
-      msg.onclick = () => { document.querySelectorAll(".a").forEach((n) => n.classList.remove("sel")); msg.classList.add("sel"); r.kind === "clarify" ? detailClarify() : r.profiles ? detailAbout(r) : detail(r); };
+      msg.onclick = () => showAnswer(msg, r);
       msg.click(); msg.scrollIntoView();
     }
   } catch (err) {
@@ -537,17 +540,92 @@ $("ask").onsubmit = async (e) => {
   }
 };
 
+// ---- Sources: what an answer was based on. A citation in the answer is a button only when its label names a
+// source of THIS answer; the card it opens belongs to that answer too, whichever answer the panel showed before.
+let cardMap = new Map(), lastCite = null;  // label -> card of the answer now in the panel; the citation button that opened it
+const DETAIL_WAIT = "Sources appear when the answer is complete.";
+
+const pagesOf = (p) => p.page_start === p.page_end ? `PDF page ${p.page_start}` : `PDF pages ${p.page_start}-${p.page_end}`;
+
+// label -> what that source is called, for the citations of one answer ("about" answers cite profiles)
+function sourceLabels(r) {
+  const known = new Map();
+  for (const p of r.passages || []) known.set(p.label, `${p.doc_name}, ${pagesOf(p)}`);
+  for (const p of r.profiles || []) known.set(p.label, p.name);
+  return known;
+}
+
+// The labels the shown answer cites, read by the page's own parser so "[ S1 ]" and "[S1, S2]" count. A withheld
+// answer is not shown, so its citations are the server's.
+function citedLabels(r) {
+  if (r.blocked && r.blocked.length) return new Set(r.citations);
+  const found = new Set();
+  const see = (nodes) => { for (const n of nodes) { if (n.type === "cite") n.labels.forEach((l) => found.add(l)); else if (n.type === "bold") see(n.kids); } };
+  for (const b of parseBlocks(r.answer || "")) see(parseInline(b.type === "code" ? b.cites : b.text));
+  return found;
+}
+
+function showAnswer(msg, r, from = null) {
+  lastCite = from;
+  document.querySelectorAll(".a").forEach((n) => n.classList.remove("sel"));
+  msg.classList.add("sel");
+  r.kind === "clarify" ? detailClarify() : r.profiles ? detailAbout(r) : detail(r);
+}
+
+function openSource(msg, r, label, button) {
+  showAnswer(msg, r, button);
+  const card = cardMap.get(label);
+  if (!card) return;
+  for (let up = card.parentNode; up; up = up.parentNode) if (up.tagName === "DETAILS") up.open = true;
+  cardMap.forEach((c) => c.classList.remove("hl"));
+  card.classList.add("hl"); card.scrollIntoView({ block: "nearest" }); card.focus();
+}
+
+function answerContext(msg, r) { return { known: sourceLabels(r), open: (label, button) => openSource(msg, r, label, button) }; }
+
+function citeButton(label, cx) {
+  const name = `Source ${label}: ${cx.known.get(label)}`;
+  const button = el("button", { type: "button", class: "cite", textContent: `[${label}]`, title: name, ariaLabel: name });
+  button.onclick = (e) => { e.stopPropagation(); cx.open(label, button); };
+  return button;
+}
+
+// While the answer streams there are no sources yet (cx is null): a citation is styled text until the final.
+function citeNodes(n, cx) {
+  if (!cx) return [el("span", { class: "cite" }, n.raw)];
+  if (!n.labels.some((l) => cx.known.has(l))) return [n.raw];  // [S9] names nothing in this answer: plain text
+  const out = [];
+  n.labels.forEach((l, i) => { if (i) out.push(" "); out.push(cx.known.has(l) ? citeButton(l, cx) : `[${l}]`); });
+  return out;
+}
+
+function sourceCard(p, cited) {
+  const card = el("div", { class: "passage source" + (cited ? " cited" : ""), tabIndex: -1 },
+    el("div", {}, el("strong", {}, p.label), "  ", p.doc_name, cited ? el("span", { class: "tag" }, "cited") : ""),
+    el("div", { class: "meta" }, pagesOf(p)), el("pre", {}, p.text),
+    el("details", {}, el("summary", { class: "meta" }, "Details"), el("div", { class: "meta" }, `score ${p.score} · ${p.chunk_id}`)));
+  if (lastCite) {
+    const back = el("button", { type: "button", class: "more", textContent: "Back to answer" });
+    back.onclick = (e) => { e.stopPropagation(); if (lastCite) { lastCite.scrollIntoView({ block: "nearest" }); lastCite.focus(); } };
+    card.append(back);
+  }
+  cardMap.set(p.label, card);
+  return card;
+}
+
 // What an "about the documents" answer was based on: each document's profile as the model saw it.
 function detailAbout(r) {
-  const box = $("detail"); box.replaceChildren();
-  box.append(el("div", { class: "meta" }, `${r.llm} · ${r.seconds}s · cited: ${r.citations.join(", ") || "none"}`));
+  const box = $("detail"); box.replaceChildren(); cardMap = new Map();
+  const cited = citedLabels(r);
+  box.append(el("div", { class: "meta" }, `${r.llm} · ${r.seconds}s · cited: ${r.profiles.filter((p) => cited.has(p.label)).map((p) => p.label).join(", ") || "none"}`));
   box.append(el("h2", {}, "Profiles sent to the model"));
   for (const p of r.profiles) {
-    const part = el("div", { class: "passage" + (r.citations.includes(p.label) ? " cited" : "") },
+    const part = el("div", { class: "passage" + (cited.has(p.label) ? " cited" : ""), tabIndex: -1 },
       el("div", { class: "meta" }, `[${p.label}] ${p.name} · ${p.pages} pages · ${p.toc.length} of ${p.toc_total} contents entries`));
     if (p.withheld.length) part.append(el("div", { class: "meta" }, "left out as instruction-like: " + p.withheld.join("; ")));
     part.append(el("div", { class: "meta" }, "Contents"), el("pre", {}, p.toc.map((e) => "  ".repeat(e.level - 1) + e.title + " (p. " + e.page + ")").join("\n") || "(none)"));
     part.append(el("div", { class: "meta" }, `Opening excerpt (page ${p.opening_page})`), el("pre", {}, p.opening || "(none)"));
+    cardMap.set(p.label, part);
     box.append(part);
   }
 }
@@ -557,22 +635,26 @@ function detailClarify() {
   $("detail").replaceChildren(el("div", { class: "meta" }, "A clarifying question: no passages were retrieved for it."));
 }
 
+// The sources first (cited ones open, the rest folded), the pipeline's own numbers last.
 function detail(r) {
-  const box = $("detail"); box.replaceChildren();
-  box.append(el("div", { class: "meta" }, `${r.llm} · ${r.seconds}s · cited: ${r.citations.join(", ") || "none"}`));
+  const box = $("detail"); box.replaceChildren(); cardMap = new Map();
+  const cited = citedLabels(r), used = r.passages.filter((p) => cited.has(p.label)), unused = r.passages.filter((p) => !cited.has(p.label));
+  box.append(el("div", { class: "meta" }, `cited: ${used.map((p) => p.label).join(", ") || "none"} · ${r.passages.length} passages sent to the model`));
+  for (const p of used) box.append(sourceCard(p, true));
+  if (unused.length) {
+    const more = el("details", {}, el("summary", {}, `Also sent to the model, not cited (${unused.length})`));
+    for (const p of unused) more.append(sourceCard(p, false));
+    box.append(more);
+  }
   const table = el("table", {}, el("tr", {}, el("th", {}, "stage"), el("th", {}, "hits"), el("th", {}, "ms")));
   for (const s of r.stages) table.append(el("tr", {}, el("td", {}, s.name), el("td", {}, String(s.hits)), el("td", {}, String(s.ms))));
-  box.append(el("h2", {}, "Stages"), table);
+  const pipeline = el("details", {}, el("summary", {}, "Pipeline details"),
+    el("div", { class: "meta" }, `${r.llm} · ${r.seconds}s`), el("h2", {}, "Stages"), table);
   if (r.skipped_by_scanner.length) {
-    box.append(el("h2", {}, "Skipped by the scanner"));
-    for (const s of r.skipped_by_scanner) box.append(el("div", { class: "meta" }, `${s.chunk_id}: ${s.rules.join(", ")}`));
+    pipeline.append(el("h2", {}, "Skipped by the scanner"));
+    for (const s of r.skipped_by_scanner) pipeline.append(el("div", { class: "meta" }, `${s.chunk_id}: ${s.rules.join(", ")}`));
   }
-  box.append(el("h2", {}, "Passages sent to the model"));
-  for (const p of r.passages) {
-    const pages = p.page_start === p.page_end ? "p. " + p.page_start : `pp. ${p.page_start}-${p.page_end}`;
-    box.append(el("div", { class: "passage" + (r.citations.includes(p.label) ? " cited" : "") },
-      el("div", { class: "meta" }, `[${p.label}] ${r.documents.length > 1 ? p.doc_name + " · " : ""}${pages} · score ${p.score} · ${p.chunk_id}`), el("pre", {}, p.text)));
-  }
+  box.append(pipeline);
 }
 
 // Placeholder rows while the list loads, so the page shows at once that documents are coming.
