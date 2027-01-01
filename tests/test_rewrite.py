@@ -306,7 +306,7 @@ def _chained_timeout():
 # case id -> (exception the rewriter raises, reason code) (D-09)
 FAILURES = {
     "refused": (urllib.error.URLError(ConnectionRefusedError()), "unavailable"),
-    "cannot_reach": (RuntimeError("cannot reach the model server at 127.22.10.1:30007"), "unavailable"),
+    "cannot_reach": (RuntimeError("cannot reach the model server at 127.22.1.40:30007"), "unavailable"),
     "ollama_serve": (RuntimeError("Ollama is not running; start it with ollama serve"), "unavailable"),
     "timeout_error": (TimeoutError(), "timeout"),
     "socket_timeout": (socket.timeout("timed out"), "timeout"),

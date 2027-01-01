@@ -27,14 +27,14 @@ SEVEN_KEYS = {"question", "rewritten", "answer", "doc_ids", "asked_at", "query_i
 FOUR_KEYS = {"id", "turn", "history_turns", "dropped_turns"}
 FAILURE_SHAPES = {  # case id -> (what the rewriter does, the reason code the caller sees)
     "refused": (urllib.error.URLError(ConnectionRefusedError()), "unavailable"),
-    "cannot_reach": (RuntimeError("cannot reach the model server at 127.22.10.1:30007"), "unavailable"),
+    "cannot_reach": (RuntimeError("cannot reach the model server at 127.22.1.40:30007"), "unavailable"),
     "ollama_serve": (RuntimeError("Ollama is not running; start it with ollama serve"), "unavailable"),
     "timeout_error": (TimeoutError(), "timeout"),
     "timed_out_text": (RuntimeError("the request timed out"), "timeout"),
     "empty": ("", "empty"),
     "prose": ("Sure, here is the standalone question you asked for.", "unparsed"),
 }
-LEAKS = ("127.22.10.1", "ollama serve")  # exception text that must never reach the caller
+LEAKS = ("127.22.1.40", "ollama serve")  # exception text that must never reach the caller
 
 
 def rewriter(*replies):

@@ -8,7 +8,7 @@ Read `rag/README.md` ("Layout" and "Read in this order") before changing code.
 - Start the app with `RAG_STORE=opensearch python -m uvicorn rag.api.main:app --port 18642`; port 8000 is taken by another service on this machine.
 - Start OpenSearch with `cat docker-compose.yml | wsl -d Ubuntu-24.04 -- docker compose -f - up -d opensearch`; WSL cannot see the Windows drive, so pass the file on stdin.
 - Keep WSL awake with a background `wsl -d Ubuntu-24.04 -- sleep 100000`; WSL stops when idle and takes the OpenSearch container with it.
-- Check the model server with `python -m rag.common.llm_check`; "connection refused" on 127.22.10.1:30007 means the PuTTY tunnel is down and the user must reconnect it.
+- Check the model server with `python -m rag.common.llm_check`; "connection refused" on 127.22.1.40:30007 means the PuTTY tunnel is down and the user must reconnect it.
 - Check retrieval is unchanged after a refactor with `python -m rag.experiments.retrieval --chunkers semantic --configs weighted` (hit@5 0.865, mrr 0.663; update these numbers if the golden set or chunkers change).
 
 ## Secrets and files
