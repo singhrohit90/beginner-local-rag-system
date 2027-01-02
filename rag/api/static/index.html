@@ -31,6 +31,7 @@
   #log { flex: 1; overflow: auto; }
   .msg { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; }
   .q { background: var(--bg); } .a { border: 1px solid var(--line); cursor: pointer; white-space: normal; }
+  .a .errtext { white-space: pre-wrap; }  /* an error keeps its line breaks although .a collapses them */
   .para, .item, .hd { white-space: pre-wrap; margin: 0 0 6px; overflow-wrap: anywhere; }
   .hd { font-weight: 600; }
   .item { padding-left: 1.6em; text-indent: -1.6em; }
@@ -174,37 +175,79 @@ async function api(path, options) {
 // ---- Answer text -> blocks and inline pieces: plain data, no DOM. Every pass is linear and nothing but a
 // marker is ever dropped. Only **bold**, `code`, fenced code, lists, "#" lines and [S<n>] citations are read;
 // tables, images, [text](url), HTML and bare URLs stay exactly as written.
-const FENCE_OPEN = /^([ \t]{0,12})(`{3,})[ \t]*([^`]*)$/;
-const CITE_TAIL = /^[ \t]*((?:\[[ ]?S\d{1,3}(?:, ?S\d{1,3}){0,9}[ ]?\][ \t.,]{0,3})*)$/;
+const CLOSE_TAIL = /^[ \t.,;:!?()]*(?:\[ ?S\d{1,3}(?:, ?S\d{1,3}){0,9} ?\][ \t.,;:!?()]*)*$/;
 const ONLY_CITES = /^[ \t]*(?:\[[ ]?S\d{1,3}(?:, ?S\d{1,3}){0,9}[ ]?\][ \t.,]{0,3})+$/;
+const CITE_EACH = /\[ ?S\d{1,3}(?:, ?S\d{1,3}){0,9} ?\]/g;
 const LANG = /^[A-Za-z0-9+#._-]{1,20}$/;
 const ITEM = /^([ \t]{0,12})(?:([-*+])|(\d{1,4})[.)])[ \t]+(\S.*)$/;
+const MARK_ONLY = /^([ \t]{0,12})(?:([-*+])|(\d{1,4})[.)])[ \t]+$/;
 const HEADING = /^#{1,6}[ \t]+(\S.*)$/;
+const citesIn = (s) => (s.match(CITE_EACH) || []).join(" ");
+const depthOf = (indent) => Math.min(3, indent.replace(/\t/g, "    ").length >> 1);  // a tab counts as four spaces
 
-function closesFence(line, ticks) {  // null, or what follows the closing ticks (only citations may)
+// Where a code fence opens on a line: what comes before it, how many ticks, the label after them. It opens at the
+// line start, after a list marker ("1. ```sh") or after text ending in a colon ("Run this: ```sh"); any other
+// "```" in a sentence is text. Found with indexOf and one scan, so it is linear however the line is built.
+function fenceAt(line) {
+  const at = line.indexOf("```");
+  if (at < 0) return null;
+  let end = at;
+  while (line[end] === "`") end++;
+  const label = line.slice(end);
+  if (label.includes("`")) return null;  // more ticks after the label: inline code
+  const before = line.slice(0, at), info = label.trim(), ticks = end - at;
+  if (!before.trim()) return before.length <= 12 ? { lead: "", mark: null, indent: before.length, ticks, info } : null;
+  const mark = MARK_ONLY.exec(before);
+  if (mark) return { lead: "", mark, indent: before.length, ticks, info };
+  if (before.trimEnd().endsWith(":") && (!info || LANG.test(info))) {
+    return { lead: before.trimEnd(), mark: null, indent: before.length - before.trimStart().length, ticks, info };
+  }
+  return null;
+}
+
+function closesFence(line, ticks) {  // null, or the citations on the closing line (only citations and punctuation may follow)
   const text = line.trimStart();
   let n = 0;
   while (text[n] === "`") n++;
   if (n < ticks) return null;
-  const tail = CITE_TAIL.exec(text.slice(n));
-  return tail ? tail[1] : null;
+  const rest = text.slice(n);
+  return CLOSE_TAIL.test(rest) ? citesIn(rest) : null;
 }
 
 function parseBlocks(text) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n"), blocks = [];
   let para = null;
   const endPara = () => { para = null; };
+  const textLine = (line) => {
+    if (!line.trim()) { endPara(); return; }
+    const last = blocks[blocks.length - 1];
+    if (!para && last && last.type === "code" && last.closed && ONLY_CITES.test(line)) {
+      last.cites += (last.cites ? " " : "") + line.trim();  // a line of citations under a box belongs to the box
+      return;
+    }
+    const item = ITEM.exec(line), head = item ? null : HEADING.exec(line);
+    if (item) { para = { type: "item", depth: depthOf(item[1]), marker: item[3] ? item[3] + "." : "\u2022", text: item[4] }; blocks.push(para); }
+    else if (head) { endPara(); blocks.push({ type: "heading", text: head[1] }); }
+    else if (para) para.text += "\n" + line;
+    else { para = { type: "para", text: line }; blocks.push(para); }
+  };
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i], open = FENCE_OPEN.exec(line);
+    const line = lines[i], open = fenceAt(line);
     if (open) {
+      if (open.lead) textLine(open.lead);
+      if (open.mark) blocks.push({ type: "item", depth: depthOf(open.mark[1]), marker: open.mark[3] ? open.mark[3] + "." : "\u2022", text: "" });
       endPara();
-      const indent = open[1].length, ticks = open[2].length, info = open[3].trim();
+      const indent = open.indent, ticks = open.ticks, info = open.info;
       const code = [];
-      const block = { type: "code", lang: "", code: "", cites: "", closed: false };
-      if (LANG.test(info)) block.lang = info; else if (info) code.push(info);  // an odd label is shown, never lost
+      const block = { type: "code", lang: "", note: "", code: "", cites: "", closed: false };
+      const space = info.search(/\s/), first = space < 0 ? info : info.slice(0, space);
+      let label = info;
+      if (LANG.test(first)) { block.lang = first; label = info.slice(first.length).trim(); }
+      // citations leave the code; any other label is shown beside the language, never copied and never lost
+      if (label) { if (ONLY_CITES.test(label)) block.cites = citesIn(label); else block.note = label; }
       for (i++; i < lines.length; i++) {
         const tail = closesFence(lines[i], ticks);
-        if (tail !== null) { block.closed = true; block.cites = tail; break; }
+        if (tail !== null) { block.closed = true; block.cites += (block.cites && tail ? " " : "") + tail; break; }
         let cut = 0;
         while (cut < indent && (lines[i][cut] === " " || lines[i][cut] === "\t")) cut++;
         code.push(lines[i].slice(cut));
@@ -213,17 +256,7 @@ function parseBlocks(text) {
       blocks.push(block);
       continue;
     }
-    if (!line.trim()) { endPara(); continue; }
-    const last = blocks[blocks.length - 1];
-    if (!para && last && last.type === "code" && last.closed && ONLY_CITES.test(line)) {
-      last.cites += (last.cites ? " " : "") + line.trim();  // a line of citations under a box belongs to the box
-      continue;
-    }
-    const item = ITEM.exec(line), head = item ? null : HEADING.exec(line);
-    if (item) { para = { type: "item", depth: Math.min(3, item[1].length >> 1), marker: item[3] ? item[3] + "." : "\u2022", text: item[4] }; blocks.push(para); }
-    else if (head) { endPara(); blocks.push({ type: "heading", text: head[1] }); }
-    else if (para) para.text += "\n" + line;
-    else { para = { type: "para", text: line }; blocks.push(para); }
+    textLine(line);
   }
   return blocks;
 }
@@ -250,7 +283,7 @@ function parseInline(text, inBold = false) {
       if (end < 0) noCode = true;  // none ahead: do not search again
       else if (end > i + 1 && closesHere(text, end + 1) && !text.slice(i, end).includes("\n")) {
         flush(); out.push({ type: "code", text: text.slice(i + 1, end) }); i = end + 1; continue;
-      } else { plain += text.slice(i, end); i = end; if (text[i] === "`") { plain += "`"; i++; } continue; }
+      } else { plain += "`"; i++; continue; }  // rejected: only this tick is text; what follows is read again, so a citation after a stray tick is found
     } else if (ch === "*" && text[i + 1] === "*" && !inBold && !noBold && opensHere(text, i)) {
       const end = text.indexOf("**", i + 2);
       if (end < 0) noBold = true;
@@ -268,7 +301,7 @@ function parseInline(text, inBold = false) {
 // ---- Drawing the parsed answer: DOM nodes come only from el() and text, never from markup. The model's URLs
 // stay plain text inside the boxes; the only things an answer can make interactive are Copy and (once the
 // sources are known) citations that name a source of this answer.
-const HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/;
+const HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\u{E0000}-\u{E007F}]/u;
 
 function inlineNodes(nodes, cx) {
   const out = [];
@@ -282,16 +315,21 @@ function inlineNodes(nodes, cx) {
 }
 
 function codeBox(b, final, cx) {
-  const label = b.lang || "code", copyText = b.code.replace(/\n+$/, "");  // no final line break: a paste must not run by itself
-  const pre = el("pre", { tabIndex: 0, role: "region", ariaLabel: label + " code" }, el("code", {}, b.code));
+  const label = b.lang || "code", shown = b.code.replace(/\s+$/, "");  // no trailing blank line or spaces: a paste must not run by itself
+  const pre = el("pre", { tabIndex: 0, role: "region", ariaLabel: label + " code" }, el("code", {}, shown));
   const head = el("div", { class: "codehead" }, el("span", {}, label));
+  if (b.note) head.append(el("span", {}, b.note));  // an odd label after the language: shown, never copied
   if (HIDDEN_CHARS.test(b.code)) head.append(el("span", {}, "Contains hidden characters"));  // a copy could differ from what is shown
   else if (b.closed || final) {
-    const copy = el("button", { type: "button", textContent: "Copy", title: "Copy the code only", ariaLabel: "Copy " + label + " code" });
-    const say = (text) => { copy.textContent = text; setTimeout(() => { copy.textContent = "Copy"; }, 2000); };
+    const copyLabel = "Copy " + label + " code";
+    const copy = el("button", { type: "button", textContent: "Copy", title: "Copy the code only", ariaLabel: copyLabel });
+    const say = (text) => {  // the spoken name follows the text, so a screen reader hears "Copied" too
+      copy.textContent = text; copy.ariaLabel = text;
+      setTimeout(() => { copy.textContent = "Copy"; copy.ariaLabel = copyLabel; }, 2000);
+    };
     copy.onclick = async (e) => {
       e.stopPropagation();
-      try { await navigator.clipboard.writeText(copyText); say("Copied"); }
+      try { await navigator.clipboard.writeText(shown); say("Copied"); }
       catch (_) {  // no clipboard here (for instance a plain http host name): select the code instead
         try { const r = document.createRange(); r.selectNodeContents(pre); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch (__) {}
         say("Press Ctrl+C");
@@ -552,7 +590,7 @@ $("ask").onsubmit = async (e) => {
       // reason folded behind "more" when it is long.
       showError(err.message);
       msg.prepend(el("span", { class: "tag bad" }, streamed ? "incomplete" : "no answer"), el("br"));
-      msg.append(el("br"), longText(err.message));
+      msg.append(el("br"), el("span", { class: "errtext" }, longText(err.message)));
       keepInView(msg, "start"); checkStatus();
       $("detail").replaceChildren(DETAIL_HINT);
       r = null;

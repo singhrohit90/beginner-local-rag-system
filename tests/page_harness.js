@@ -240,7 +240,7 @@ const inlineOf = (page, text) => inPage(page, `parseInline(${JSON.stringify(text
 const flatOf = (nodes) => nodes.map((n) => n.type === "bold" ? flatOf(n.kids) : n.type === "cite" ? n.raw : n.text).join("");
 // what the reader sees of a text, computed inside the page so a 200 KB input is one call
 const SHOWN_HELPER = `function __flat(ns) { return ns.map((n) => n.type === "bold" ? __flat(n.kids) : n.type === "cite" ? n.raw : n.text).join(""); }
-function __shown(t) { return parseBlocks(t).map((b) => b.type === "code" ? b.lang + "\\n" + b.code + "\\n" + b.cites : __flat(parseInline(b.text))).join("\\n"); }`;
+function __shown(t) { return parseBlocks(t).map((b) => b.type === "code" ? b.lang + "\\n" + (b.note || "") + "\\n" + b.code + "\\n" + b.cites : __flat(parseInline(b.text))).join("\\n"); }`;
 const shownOf = (page, text) => { vm.runInContext(SHOWN_HELPER, page.ctx); return vm.runInContext(`__shown(${JSON.stringify(text)})`, page.ctx); };
 
 const SCENARIOS = {
@@ -290,7 +290,57 @@ const SCENARIOS = {
       const ms = Number(process.hrtime.bigint() - started) / 1e6;
       if (ms > slowest.ms) { slowest.name = name; slowest.ms = ms; }
     }
-    return { passed, failures, slowest, inputs: Object.keys(units).length };
+    // "```", 32,000 spaces, one backtick: a backtracking fence pattern took 1.4 s per parse on this
+    const quadStart = process.hrtime.bigint();
+    shownOf(page, "```" + " ".repeat(32000) + "`");
+    const quadMs = Number(process.hrtime.bigint() - quadStart) / 1e6;
+    return { passed, failures, slowest, quadMs, inputs: Object.keys(units).length };
+  },
+
+  // The parser's edge cases from the second review, one named observation each.
+  async parser_fixes(page) {
+    const out = {};
+    const cited = (answer) => inPage(page, `Array.from(citedLabels({ answer: ${JSON.stringify(answer)}, blocked: [] }))`);
+    const kinds = (text) => blocksOf(page, text).map((b) => b.type).join(",");
+    const list = "Steps:\n1. ```bash\nls -l\n```\nThen read [S1].";
+    out.listFence = { kinds: kinds(list), blocks: blocksOf(page, list), cited: cited(list) };
+    const inline = "Run this: ```bash\nls -l\n```\nThen read [S2].";
+    out.inlineFence = { kinds: kinds(inline), blocks: blocksOf(page, inline), cited: cited(inline) };
+    out.proseTicks = { kinds: kinds("Use ``` to start a block, then [S1]."), cited: cited("Use ``` to start a block, then [S1].") };
+    out.closers = {};
+    for (const tail of ["```    [S1]", "``` ([S1])", "```.", "``` [S1]. "]) {
+      const b = blocksOf(page, "```sh\nls\n" + tail + "\nAfter [S2].");
+      out.closers[tail] = { kinds: b.map((x) => x.type).join(","), closed: b[0].closed, cites: b[0].cites, code: b[0].code };
+    }
+    out.openCites = blocksOf(page, "```bash [S1]\nls\n```")[0];
+    out.openWords = blocksOf(page, "```bash fast and loose\nls\n```")[0];
+    out.openCitesCounted = cited("```bash [S1]\nls\n```");
+    out.strayTick = { cited: cited("Press the ` key to open it [S1].\nThen type `q`."), codes: inlineOf(page, "Press the ` key [S1].\nThen type `q`.").filter((n) => n.type === "code").map((n) => n.text) };
+    out.tabDepths = blocksOf(page, "- a\n\t- b\n\t\t- c").map((b) => b.depth);
+    const hidden = ["\u061c", "\u180e", "\u3164", "\ufe0f", "\ufe00", "\u206a", "\u206f", "\u{e0041}", "\u{e007f}", "\u200b", "\u202e"];
+    out.hidden = hidden.map((ch) => vm.runInContext(`HIDDEN_CHARS.test(${JSON.stringify(ch)})`, page.ctx));
+    out.plain = vm.runInContext(`HIDDEN_CHARS.test("plain text, é, 日本, ok")`, page.ctx);
+    return out;
+  },
+
+  // Code-box details: what Copy copies, what a screen reader hears, and how a failure is drawn.
+  async box_fixes(page) {
+    const out = {};
+    page.state.replies.push({ final: finalEvent(A_ID, { answer: "```sh\nrm -r build\n   \n```", citations: [] }) });
+    await ask(page, "q");
+    const msg = answerMsg(page), copy = copyButtons(msg)[0];
+    out.pre = boxesOf(msg)[0].pre;
+    out.ariaBefore = copy.ariaLabel;
+    await copy.onclick({ stopPropagation() {} }); await settle();
+    out.clipboard = page.state.clipboard.slice(); out.copiedText = textOf(copy); out.copiedAria = copy.ariaLabel;
+    vm.runInContext("navigator.clipboard.writeText = async () => { throw new Error('no clipboard'); }", page.ctx);
+    await copy.onclick({ stopPropagation() {} }); await settle();
+    out.fallbackText = textOf(copy); out.fallbackAria = copy.ariaLabel;
+    page.state.replies.push({ status: 500, json: { detail: "first line\nsecond line" } });
+    await ask(page, "fails");
+    const failed = answerMsg(page);
+    out.errText = findAll(failed, hasClass("errtext")).map(textOf);
+    return out;
   },
 
   async markdown_answer(page) {

@@ -376,3 +376,76 @@ def test_a_citation_is_a_button_only_for_a_source_of_the_same_answer(tmp_path):
     assert opened["panel"]["cards"][0]["hl"] and "PASSAGE ONE-S1" in opened["focusedText"]
     assert opened["msg1Selected"] and not opened["msg2Selected"]
     assert opened["panel"]["backButtons"] == 3 and obs["backToButton"] is True
+
+
+# ---- second review of the parser and the code box (findings A3-A12) ----------------------------------------
+
+@pytest.fixture(scope="module")
+def parser_fixes(tmp_path_factory):
+    return run_harness(tmp_path_factory.mktemp("parser_fixes"), "parser_fixes")
+
+
+@pytest.fixture(scope="module")
+def box_fixes(tmp_path_factory):
+    return run_harness(tmp_path_factory.mktemp("box_fixes"), "box_fixes")
+
+
+def style_text(tmp_path) -> str:
+    return re.search(r"<style>([\s\S]*?)</style>", page_text(tmp_path)).group(1)
+
+
+def test_a_fence_after_a_list_marker_or_after_text_opens_a_box_and_its_closer_closes_it(parser_fixes):  # A3
+    for key, cite in (("listFence", "S1"), ("inlineFence", "S2")):
+        got = parser_fixes[key]
+        assert got["kinds"].endswith("code,para"), got  # the text after the closing fence is prose again
+        code = next(b for b in got["blocks"] if b["type"] == "code")
+        assert code["lang"] == "bash" and code["code"] == "ls -l" and code["closed"] is True
+        assert got["cited"] == [cite]  # the citation after the box is counted
+    assert parser_fixes["listFence"]["kinds"] == "para,item,code,para"
+    assert parser_fixes["proseTicks"] == {"kinds": "para", "cited": ["S1"]}  # a bare "```" in a sentence is not a fence
+
+
+def test_a_closing_fence_may_carry_citations_and_punctuation(parser_fixes):  # A7
+    for tail, got in parser_fixes["closers"].items():
+        assert got["closed"] is True and got["kinds"] == "code,para", tail
+        assert got["code"] == "ls", tail
+    assert parser_fixes["closers"]["```    [S1]"]["cites"] == "[S1]"
+    assert parser_fixes["closers"]["``` ([S1])"]["cites"] == "[S1]"
+    assert parser_fixes["closers"]["```."]["cites"] == ""
+
+
+def test_an_opening_fence_keeps_its_language_and_moves_citations_out_of_the_code(parser_fixes):  # A8
+    cites, words = parser_fixes["openCites"], parser_fixes["openWords"]
+    assert cites["lang"] == "bash" and cites["code"] == "ls" and cites["cites"] == "[S1]"
+    assert parser_fixes["openCitesCounted"] == ["S1"]
+    assert words["lang"] == "bash" and words["code"] == "ls" and words["note"] == "fast and loose"
+
+
+def test_a_stray_backtick_does_not_hide_a_citation(parser_fixes):  # A9
+    assert parser_fixes["strayTick"] == {"cited": ["S1"], "codes": ["q"]}
+
+
+def test_a_nested_list_indented_with_tabs_is_drawn_nested(parser_fixes):  # A10
+    assert parser_fixes["tabDepths"] == [0, 2, 3]
+
+
+def test_more_invisible_characters_are_flagged(parser_fixes):  # A5
+    assert parser_fixes["hidden"] == [True] * 11 and parser_fixes["plain"] is False
+
+
+def test_a_fence_pattern_is_not_quadratic_on_a_long_run_of_spaces(tmp_path):  # A6
+    obs = run_harness(tmp_path, "parser")
+    assert obs["quadMs"] < 300, obs["quadMs"]
+
+
+def test_copy_takes_no_trailing_whitespace_and_announces_what_happened(box_fixes):  # A4, A12
+    assert box_fixes["pre"] == "rm -r build"
+    assert box_fixes["clipboard"] == ["rm -r build"]  # a paste must not run by itself
+    assert box_fixes["ariaBefore"] == "Copy sh code"
+    assert box_fixes["copiedText"] == "Copied" == box_fixes["copiedAria"]
+    assert box_fixes["fallbackText"] == "Press Ctrl+C" == box_fixes["fallbackAria"]
+
+
+def test_a_failed_answer_keeps_its_error_lines_apart(box_fixes, tmp_path):  # A11
+    assert box_fixes["errText"] == ["500: first line\nsecond line"]
+    assert re.search(r"\.a \.errtext\s*\{[^}]*white-space:\s*pre-wrap", style_text(tmp_path))
