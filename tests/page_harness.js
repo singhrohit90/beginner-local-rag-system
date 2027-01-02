@@ -13,6 +13,7 @@ const DETAIL_HINT = "Click an answer to see its passages and stage timings.";
 
 const focused = { el: null };  // what focus() was last called on
 const scrolls = [];  // every element scrollIntoView() was called on
+const focusCalls = [];  // every focus() call: the element and the options it was given
 
 function textNode(data) { return { nodeType: 3, data: String(data), parentNode: null }; }
 
@@ -64,7 +65,7 @@ class FakeElement {
   set scrollTop(v) { this._top = Math.max(0, Math.min(v, Math.max(0, this._sh - this._ch))); }
   reclamp() { const before = this._top; this.scrollTop = before; if (this._top !== before) setImmediate(() => { if (this.onscroll) this.onscroll(); }); }
   getBoundingClientRect() { return this.rect ? this.rect() : { top: 0, bottom: 0, height: 0 }; }
-  focus() { focused.el = this; }
+  focus(options) { focused.el = this; focusCalls.push({ el: this, options: options || null }); }
   requestSubmit() { if (this.onsubmit) return this.onsubmit({ preventDefault() {} }); }
   get textContent() { return textOf(this); }
   set textContent(value) { this.replaceChildren(); if (value !== "" && value != null) this.append(String(value)); }
@@ -692,6 +693,79 @@ const SCENARIOS = {
     page.$("question").focus();  // focus elsewhere must not be pulled back to a document name
     await vm.runInContext("refresh()", page.ctx);
     out.questionKeepsFocus = focused.el === page.$("question");
+    return out;
+  },
+
+  // C1: a reader who scrolled BELOW the log (to the question box) in window mode must not be pulled back up.
+  async scroll_below(page) {
+    const log = page.$("log"), win = page.win, out = {};
+    win.innerHeight = 800; win.docHeight = 3000;
+    log.scrollHeight = 2000; log.clientHeight = 2000;
+    log.rect = () => ({ top: -win.scrollY, bottom: log.scrollHeight - win.scrollY, height: log.scrollHeight });
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "first");
+    await waitFor(() => page.state.held, "stream held");
+    page.state.held.enqueue(tokenFrame("a")); await settle();
+    out.following = win.scrollY;  // the log's end (2000) at the window's foot (800)
+    win.scrollTo(0, 1700); win.fire("scroll");  // the reader goes below the log, to the question box
+    for (const ch of "bc") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+    out.below = win.scrollY;
+    win.scrollTo(0, 400); win.fire("scroll");  // scrolling up still stops the following
+    page.state.held.enqueue(tokenFrame("d")); await settle();
+    out.up = win.scrollY;
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer: "abcd" })));
+    page.state.held.close();
+    await asking;
+    return out;
+  },
+
+  // C2, C6: every focus() the page itself calls during a redraw or after an answer must not scroll the window.
+  async focus_options(page) {
+    const out = {}, rows = () => page.$("docs").children.filter((n) => n.nodeType !== 3);
+    const opts = (from) => focusCalls.slice(from).map((c) => c.options);
+    let mark = focusCalls.length;
+    findAll(rows()[1], hasClass("docname"))[0].focus(); mark = focusCalls.length;
+    await vm.runInContext("refresh()", page.ctx);
+    out.refresh = opts(mark);
+    const box = (i) => findAll(rows()[i], (n) => n.tagName === "INPUT")[0];
+    const del = (i) => findAll(rows()[i], (n) => n.tagName === "BUTTON" && textOf(n) === "Delete")[0];
+    box(0).focus(); const oldBox = box(0); mark = focusCalls.length;
+    await vm.runInContext("refresh()", page.ctx);
+    out.checkbox = { replaced: box(0) !== oldBox, kept: focused.el === box(0), options: opts(mark) };
+    del(1).focus(); const oldDel = del(1); mark = focusCalls.length;
+    await vm.runInContext("refresh()", page.ctx);
+    out.delete = { replaced: del(1) !== oldDel, kept: focused.el === del(1), options: opts(mark) };
+    page.$("question").focus(); mark = focusCalls.length;
+    await vm.runInContext("refresh()", page.ctx);
+    out.none = opts(mark).length;  // nothing is focused again when nothing had the focus
+    mark = focusCalls.length;
+    findAll(rows()[0], hasClass("docname"))[0].click();
+    await waitFor(() => focusCalls.length > mark, "name focus after the click"); await settle();
+    out.nameClick = opts(mark);
+    mark = focusCalls.length;
+    page.$("jump").click();
+    out.jump = opts(mark);
+    mark = focusCalls.length;
+    page.state.replies.push({ final: finalEvent(A_ID) });
+    await ask(page, "q");
+    out.afterAnswer = opts(mark).filter((o, i) => focusCalls[mark + i].el === page.$("question"));
+    return out;
+  },
+
+  // C4: Ask stays off while an answer streams, whatever redraws the page meanwhile.
+  async send_while_streaming(page) {
+    const out = {};
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "first");
+    await waitFor(() => page.state.held, "stream held");
+    out.atStart = page.$("send").disabled;
+    await vm.runInContext("refresh().then(updateChat)", page.ctx);
+    vm.runInContext("updateChat()", page.ctx);
+    out.afterRedraw = page.$("send").disabled;
+    page.state.held.enqueue(frame(finalEvent(A_ID)));
+    page.state.held.close();
+    await asking;
+    out.afterAnswer = page.$("send").disabled;
     return out;
   },
 

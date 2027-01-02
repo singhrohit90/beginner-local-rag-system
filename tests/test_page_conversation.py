@@ -521,3 +521,33 @@ def test_the_dark_mode_and_highlight_rules_come_after_the_rules_they_override(tm
 def test_a_failed_answer_keeps_its_error_lines_apart(box_fixes, tmp_path):  # A11
     assert box_fixes["errText"] == ["500: first line\nsecond line"]
     assert re.search(r"\.a \.errtext\s*\{[^}]*white-space:\s*pre-wrap", style_text(tmp_path))
+
+
+# ---- third review: scroll, focus and Ask while streaming (findings C1, C2, C4, C6) --------------------------
+
+def test_a_reader_below_the_log_in_a_narrow_window_is_not_pulled_back_up(tmp_path):  # C1
+    obs = run_harness(tmp_path, "scroll_below")
+    assert obs["following"] == 1200
+    assert obs["below"] == 1700  # the window never scrolls backwards to the log's end
+    assert obs["up"] == 400  # and scrolling up still stops the following
+
+
+def test_the_pages_own_focus_calls_never_scroll_the_window(tmp_path):  # C2
+    obs = run_harness(tmp_path, "focus_options")
+    prevent = {"preventScroll": True}
+    assert obs["refresh"] == [prevent]
+    assert obs["nameClick"] and all(o == prevent for o in obs["nameClick"])
+    assert obs["jump"] == [prevent]
+    assert obs["afterAnswer"] == [prevent]
+
+
+def test_a_redraw_keeps_the_focus_on_a_checkbox_or_a_delete_button(tmp_path):  # C6
+    obs = run_harness(tmp_path, "focus_options")
+    assert obs["checkbox"] == {"replaced": True, "kept": True, "options": [{"preventScroll": True}]}
+    assert obs["delete"] == {"replaced": True, "kept": True, "options": [{"preventScroll": True}]}
+    assert obs["none"] == 0
+
+
+def test_ask_stays_off_while_an_answer_streams(tmp_path):  # C4
+    obs = run_harness(tmp_path, "send_while_streaming")
+    assert obs == {"atStart": True, "afterRedraw": True, "afterAnswer": False}

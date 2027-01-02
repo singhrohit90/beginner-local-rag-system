@@ -427,7 +427,7 @@ function onScrolled() {
   lastKind = v.kind;
   // a move up that ends exactly at the end is the browser clamping after the log grew, not the reader scrolling up
   if (v.top < lastTop && v.top < v.max - 1) following = false;
-  else if (v.max - v.top <= 40) following = true;  // text arriving makes the log longer but never moves scrollTop, so it cannot stop us
+  else if (v.max - v.top >= 0 && v.max - v.top <= 40) following = true;  // below the log's end (a negative gap) is not "at the end"  // text arriving makes the log longer but never moves scrollTop, so it cannot stop us
   lastTop = v.top;
   if (following) showJump(false);
 }
@@ -435,8 +435,8 @@ $("log").onscroll = onScrolled;
 window.addEventListener("scroll", onScrolled);
 window.addEventListener("resize", resync);
 function showJump(on) { $("jump").hidden = !on; resync(); }
-function toEnd() { const v = viewport(); v.go(v.max); resync(); }
-$("jump").onclick = () => { follow(); toEnd(); $("question").focus(); };  // the button hides itself, so focus moves on with it
+function toEnd() { const v = viewport(); if (v.kind === "log" || v.top < v.max) v.go(v.max); resync(); }  // in the window only forward: a reader below the log stays there
+$("jump").onclick = () => { follow(); toEnd(); $("question").focus({ preventScroll: true }); };  // the button hides itself, so focus moves on with it
 function follow() { following = true; showJump(false); }
 // Bring the newest text into view if the reader is following it; otherwise only offer the way back. An answer
 // taller than the view is followed to its end (scrollIntoView "nearest" does nothing for it, which is exactly when
@@ -474,16 +474,16 @@ async function askContent(question, ids, signal, onText, onNote) {
   return streamAsk("/v1/ask/stream", body, onText, signal);
 }
 
-const nameButtons = new Map();  // document id -> the name button now on the page, so focus survives a redraw
+const rowControls = new Map();  // document id -> { name, pick, del }: the controls now on the page, so focus survives a redraw
 async function refresh() {
   docs = await api("/v1/documents");
-  let heldFocus = null;  // the document whose name button has the focus now: the redraw destroys that button
-  for (const [id, button] of nameButtons) if (button === document.activeElement) heldFocus = id;
-  const box = $("docs"); box.replaceChildren(); nameButtons.clear();
+  let held = null;  // which control of which document has the focus now: the redraw destroys it
+  for (const [id, controls] of rowControls) for (const [kind, control] of Object.entries(controls)) if (control === document.activeElement) held = { id, kind };
+  const box = $("docs"); box.replaceChildren(); rowControls.clear();
   for (const d of docs) {
     const nameButton = el("button", { type: "button", class: "docname", textContent: d.name, ariaPressed: String(selected === d.id) });
-    nameButtons.set(d.id, nameButton);
-    nameButton.onclick = (e) => { e.stopPropagation(); select(d.id).then(() => { const b = nameButtons.get(d.id); if (b) b.focus(); }); };  // the redraw replaced the button
+    const controls = { name: nameButton }; rowControls.set(d.id, controls);
+    nameButton.onclick = (e) => { e.stopPropagation(); select(d.id).then(() => { const c = rowControls.get(d.id); if (c) c.name.focus({ preventScroll: true }); }); };  // the redraw replaced the button
     const node = el("div", { class: "doc" + (selected === d.id ? " sel" : "") },
       nameButton,
       el("small", { class: "state-" + d.state }, d.state === "processing" && d.stage ? "processing: " + d.stage : d.state === "failed" && d.stage ? "failed while " + d.stage : d.state),
@@ -493,7 +493,7 @@ async function refresh() {
     if (d.state === "ready") {
       const pick = el("input", { type: "checkbox", checked: checked.has(d.id), title: "Include in questions over checked documents" });
       pick.onclick = (e) => { e.stopPropagation(); if (pick.checked) checked.add(d.id); else checked.delete(d.id); if ($("scope").value === "checked") resetConversation(); updateChat(); };
-      node.prepend(pick);
+      node.prepend(pick); controls.pick = pick;
     }
     const del = el("button", { textContent: "Delete", title: "Delete this document" });
     del.onclick = async (e) => {
@@ -503,10 +503,12 @@ async function refresh() {
       if (touches) resetConversation();
       if (selected === d.id) selected = null; checked.delete(d.id); refresh().then(updateChat);
     };
+    controls.del = del;
     node.append(el("div", {}, del));
     box.append(node);
   }
-  if (heldFocus && nameButtons.has(heldFocus)) nameButtons.get(heldFocus).focus();  // a keyboard user stays on the document they were on
+  const back = held && rowControls.has(held.id) ? rowControls.get(held.id)[held.kind] : null;
+  if (back) back.focus({ preventScroll: true });  // a keyboard user stays on the control they were on, and the window does not move
   if (docs.some((d) => d.state === "queued" || d.state === "processing")) schedulePoll();
 }
 
@@ -539,7 +541,7 @@ function updateChat() {
   const scope = $("scope").value, ids = targets();
   const can = ready && (ids === null || ids.length > 0);
   $("title").textContent = scope === "all" ? "All my documents" : scope === "checked" ? `Checked documents (${checked.size})` : d ? d.name : "Select or upload a document";
-  $("question").disabled = !can; $("send").disabled = !can;
+  $("question").disabled = !can; $("send").disabled = !can || inflight !== null;  // Ask stays off while an answer streams
   $("config").disabled = $("mode").value === "about";  // retrieval settings do not apply to profiles
   $("question").placeholder = !ready ? "Loading the models..." : can ? "Ask a question (Enter sends, Shift+Enter adds a line)" : scope === "checked" ? "Tick at least one ready document" : d && d.state !== "ready" ? "Document is " + d.state + "..." : "Select a document first";
 }
@@ -652,7 +654,7 @@ $("ask").onsubmit = async (e) => {
     if (mine === epoch) showError(err.message);  // a problem while drawing the answer; the question stays in the log
   } finally {
     if (inflight === ctl) inflight = null;
-    if (mine === epoch) { $("send").disabled = false; $("question").focus(); }  // a reset already re-enabled Ask
+    if (mine === epoch) { updateChat(); $("question").focus({ preventScroll: true }); }  // Ask comes back now that nothing is running; a reset already did this
   }
 };
 
