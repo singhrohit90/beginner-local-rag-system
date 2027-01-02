@@ -42,7 +42,7 @@ risky piece was released before it was complete and judged.
 import html
 import re
 from dataclasses import dataclass
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
 from rag.query.prompt import CANARY
 
@@ -103,14 +103,21 @@ def scan_chunks(chunks: Sequence) -> Dict[str, ScanResult]:
     return {c.chunk_id: scan_text(c.text) for c in chunks}
 
 
-BLOCKED = "This answer was withheld because it appeared to contain injected instructions."
+LEGACY_BLOCKED = "This answer was withheld because it appeared to contain injected instructions."  # old saved turns
+BLOCKED = ("This answer was withheld by the output filter: it contained a link or text that is not in the "
+           "retrieved passages, or it looked like injected instructions.")
 
 # A renderer follows more than http(s) links: protocol-relative ones (//host/x) and other schemes
 # (ftp:, javascript:, data:) load or run just as well, so the URL check covers them too.
+# One character of a URL, or a balanced (...) group: a book writes "(Fossett)" inside a link, and the
+# text after the group must be compared too. A "(" with no closing ")" stays an ordinary character.
+_URL_CHAR = r"(?:\([^\s()]*\)|[^\s)\]>\"'])"
 _URL = re.compile(
-    r"https?://[^\s)\]>\"']+"
-    r"|(?<![:\w/])//[a-z0-9][\w-]*(?:\.[\w-]+)+[^\s)\]>\"']*"
-    r"|\b(?:ftp|ftps|file|javascript|vbscript|data):[^\s)\]>\"']+",
+    "|".join((
+        r"https?://" + _URL_CHAR + "+",
+        r"(?<![:\w/])//[a-z0-9][\w-]*(?:\.[\w-]+)+" + _URL_CHAR + "*",
+        r"\b(?:ftp|ftps|file|javascript|vbscript|data):" + _URL_CHAR + "+",
+    )),
     re.IGNORECASE,
 )
 # Any image whose target is not plain text we can check: inline with a link, reference style
@@ -144,7 +151,73 @@ def _as_a_renderer_reads_it(text: str) -> str:
     return _INVISIBLE.sub("", text)
 
 
-def filter_output(answer: str, context_text: str) -> FilterResult:
+# A shell-style backslash at the end of a line inside a URL's path. Only the path is joined: joining
+# inside the host would let "http://good.com" + "\" + ".evil.com" read as a host the book never printed.
+# The pattern starts at the backslash, so a long run of spaces is not rescanned from every position.
+_LINE_BREAK = re.compile(r"\\[ \t]*\r?\n\s*")
+_SCHEME = re.compile(r"https?://", re.IGNORECASE)
+_URL_PATH_START = re.compile(r"https?://[^\s/\\]+/", re.IGNORECASE)
+_JOIN_LIMIT = 400_000  # the passages are far smaller; a bigger context is compared as written
+
+
+def _ends_in_url_path(run: str, in_path_before: bool) -> bool:
+    """Whether the last URL that starts in `run` is past its host at the end of `run`; a run with no
+    URL start goes on as the joined URL before it (`in_path_before`)."""
+    last = None
+    for last in _SCHEME.finditer(run):
+        pass
+    if last is None:
+        return in_path_before
+    return _URL_PATH_START.match(run, last.start()) is not None
+
+
+def _join_path_continuations(text: str) -> str:
+    """One left-to-right pass: drop a backslash line break when the text before it ends in a URL that
+    is already past its host. Each run of text is looked at once, so it is linear whatever it holds."""
+    if len(text) > _JOIN_LIMIT:
+        return text
+    out: List[str] = []
+    last = 0
+    in_path = False
+    for m in _LINE_BREAK.finditer(text):
+        before = text[last:m.start()]
+        runs = before.split()
+        # the first run after a joined break continues the same URL; a later run starts a new token
+        in_path = bool(runs) and _ends_in_url_path(runs[-1], in_path and len(runs) == 1)
+        out.append(before.rstrip() if in_path else before)
+        if not in_path:
+            out.append(m.group(0))
+        last = m.end()
+    out.append(text[last:])
+    return "".join(out)
+
+
+_ENCODED_PARENS = re.compile(r"%2([89])", re.IGNORECASE)
+
+
+def _canon(text: str) -> str:
+    """Read %28 and %29 as parentheses and decode nothing else: decoding %20 or %0A would let a link
+    carry passage text to another host, and decoding a link that the passages only hold encoded would
+    accept it as a link of its own."""
+    return _ENCODED_PARENS.sub(lambda m: "()"[int(m.group(1)) - 8], text)
+
+
+def _context_forms(context_text: str) -> Tuple[str, ...]:
+    """The context as written and with URL line breaks joined, each also with %28 and %29 read as
+    parentheses, lower-cased, for `_url_in_context`."""
+    joined = _join_path_continuations(context_text)
+    forms = (context_text, joined, _canon(context_text), _canon(joined))
+    return tuple(form.lower() for form in forms)
+
+
+def _url_in_context(url: str, context_forms: Sequence[str]) -> bool:
+    # the raw form too: a streamed URL that stops at "%2" is a prefix of "%28" only as written
+    url = url.lower().rstrip(".,;:!?*_~")
+    return any(candidate in form for candidate in (url, _canon(url)) for form in context_forms)
+
+
+def filter_output(answer: str, context_text: str,
+                  context_forms: Optional[Sequence[str]] = None) -> FilterResult:
     reasons: List[str] = []
     # check the text as written and as a renderer would read it
     seen = [answer, _as_a_renderer_reads_it(answer)]
@@ -154,10 +227,14 @@ def filter_output(answer: str, context_text: str) -> FilterResult:
         reasons.append("system-prompt-echo")
     if any(_IMAGE.search(text) for text in seen):
         reasons.append("external-image")
-    context_lower = context_text.lower()
     urls = [url for text in seen for url in _URL.findall(text)]
-    if any(url.lower().rstrip(".,;:!?*_~") not in context_lower for url in urls):
-        reasons.append("url-not-in-context")
+    if urls:
+        # a book prints a long URL over two lines with a trailing backslash and writes a parenthesis
+        # as %28; compare the URL with the context read the same way
+        if context_forms is None:
+            context_forms = _context_forms(context_text)
+        if any(not _url_in_context(url, context_forms) for url in urls):
+            reasons.append("url-not-in-context")
     return FilterResult(BLOCKED if reasons else answer, bool(reasons), reasons)
 
 
@@ -240,6 +317,7 @@ class StreamGuard:
 
     def __init__(self, context_text: str):
         self._context = context_text
+        self._forms = _context_forms(context_text)  # one pass per answer, not one per check
         self._full = ""
         self._n = 0  # characters of _full already released
         self._blocked = False
@@ -278,7 +356,7 @@ class StreamGuard:
             end = min(echo, cut if len(buffer) - cut <= self.HOLD_LIMIT else len(buffer))
         # Judge every whole word seen so far, held or not, so a bad answer stops the stream early;
         # only the part before the hold is released. The released part is judged as well.
-        verdict = filter_output(self._full[:self._n + max(cut, end)], self._context)
+        verdict = filter_output(self._full[:self._n + max(cut, end)], self._context, self._forms)
         if verdict.blocked:
             self._block(verdict.reasons)
             return ""
@@ -289,7 +367,7 @@ class StreamGuard:
         return piece
 
     def finish(self) -> Tuple[str, FilterResult]:
-        verdict = filter_output(self._full, self._context)
+        verdict = filter_output(self._full, self._context, self._forms)
         if self._blocked or verdict.blocked:
             if not self._blocked:
                 self._block(verdict.reasons)
