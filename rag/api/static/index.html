@@ -115,8 +115,9 @@
     <div class="head">
       <h2 id="title">Select or upload a document</h2>
       <button type="button" id="status" title="Checking...">
-        <span id="light" class="light"></span><small id="statusText" class="meta" role="status">checking</small>
+        <span id="light" class="light"></span><small id="statusText" class="meta">checking</small>
       </button>
+      <span id="statusAnnounce" class="sr-only" role="status" aria-live="polite">checking</span>  <!-- outside the button: its children are presentational to a screen reader -->
     </div>
     <div id="logwrap">
       <div id="log"></div>
@@ -745,6 +746,13 @@ function pdfLink(p) {
   return a;
 }
 
+// The way back from a source or profile card to the button that opened it (only when one did).
+function backButton() {
+  const back = el("button", { type: "button", class: "more", textContent: "Back to answer" });
+  back.onclick = (e) => { e.stopPropagation(); if (lastCite) { lastCite.scrollIntoView({ block: "nearest" }); lastCite.focus(); } };
+  return back;
+}
+
 function sourceCard(p, cited) {
   const link = pdfLink(p), pages = el("div", { class: "meta" });
   if (link) pages.append(link, `  (${pagesOf(p)})`); else pages.append(pagesOf(p));
@@ -752,11 +760,7 @@ function sourceCard(p, cited) {
     el("div", {}, el("strong", {}, p.label), "  ", p.doc_name, cited ? el("span", { class: "tag" }, "cited") : ""),
     pages, el("pre", {}, p.text),
     el("details", {}, el("summary", { class: "meta" }, "Details"), el("div", { class: "meta" }, `score ${p.score} · ${p.chunk_id}`)));
-  if (lastCite) {
-    const back = el("button", { type: "button", class: "more", textContent: "Back to answer" });
-    back.onclick = (e) => { e.stopPropagation(); if (lastCite) { lastCite.scrollIntoView({ block: "nearest" }); lastCite.focus(); } };
-    card.append(back);
-  }
+  if (lastCite) card.append(backButton());
   cardMap.set(p.label, card);
   return card;
 }
@@ -773,6 +777,7 @@ function detailAbout(r) {
     if (p.withheld.length) part.append(el("div", { class: "meta" }, "left out as instruction-like: " + p.withheld.join("; ")));
     part.append(el("div", { class: "meta" }, "Contents"), el("pre", {}, p.toc.map((e) => "  ".repeat(e.level - 1) + e.title + " (p. " + e.page + ")").join("\n") || "(none)"));
     part.append(el("div", { class: "meta" }, `Opening excerpt (page ${p.opening_page})`), el("pre", {}, p.opening || "(none)"));
+    if (lastCite) part.append(backButton());
     cardMap.set(p.label, part);
     box.append(part);
   }
@@ -841,6 +846,7 @@ async function checkStatus() {
   }
   $("light").className = "light " + color;
   $("statusText").textContent = label;
+  if ($("statusAnnounce").textContent !== label) $("statusAnnounce").textContent = label;  // announced only when it changes
   $("status").title = lines.join("\n") + "\n(click to check again)";
   statusTimer = setTimeout(checkStatus, color === "green" ? 15000 : 3000);
 }

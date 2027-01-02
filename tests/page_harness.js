@@ -511,6 +511,12 @@ const SCENARIOS = {
     const out = { buttons: buttons.map((b) => ({ text: textOf(b), title: b.title })), text: textOf(msg), panelHead: textOf(panel.children[0]), cards: cards() };
     buttons.find((b) => textOf(b) === "[D1]").onclick({ stopPropagation() {} });
     out.afterClick = { cards: cards(), focused: focused.el ? textOf(focused.el) : null };
+    // C10: the profile cards have the same way back to the citation button as source cards
+    const backs = findAll(panel, (n) => n.tagName === "BUTTON" && textOf(n) === "Back to answer");
+    out.backCount = backs.length;
+    const clicked = buttons.find((b) => textOf(b) === "[D1]");
+    if (backs.length) backs[0].onclick({ stopPropagation() {} });
+    out.backFocusIsCitation = focused.el === clicked;
     return out;
   },
 
@@ -799,6 +805,14 @@ const SCENARIOS = {
     await asking;
     out.afterAnswer = page.$("send").disabled;
     return out;
+  },
+
+  // C11: the status text is announced from a region outside the status button
+  async status_live(page) {
+    await settle();
+    const announce = page.$("statusAnnounce");
+    const inButton = findAll(page.$("status"), (n) => n === announce).length;
+    return { announced: textOf(announce), shown: textOf(page.$("statusText")), inButton };
   },
 
   async follow_up(page) {

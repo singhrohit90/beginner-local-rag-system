@@ -585,3 +585,19 @@ def test_an_ordinary_emoji_is_not_a_hidden_character_but_a_lone_selector_is(tmp_
     assert obs["emoji"]["buttons"] == ["Copy"] and "hidden" not in obs["emoji"]["headText"]
     for name in ("lone", "zero", "twice"):
         assert obs[name]["buttons"] == [] and "Contains hidden characters" in obs[name]["headText"], name
+
+
+# ---- third review: the sources panel and the status light (findings C10, C11) --------------------------------
+
+def test_a_profile_card_has_a_way_back_to_the_citation_that_opened_it(tmp_path):  # C10
+    obs = run_harness(tmp_path, "about")
+    assert obs["backCount"] == 3 and obs["backFocusIsCitation"] is True
+
+
+def test_the_status_text_is_announced_from_outside_the_button(tmp_path):  # C11
+    html = page_text(tmp_path)
+    button = re.search(r'<button[^>]*id="status"[^>]*>(.*?)</button>', html, re.S).group(1)
+    assert "role=" not in button and "aria-live" not in button  # a button's children are presentational
+    assert re.search(r'id="statusAnnounce"[^>]*role="status"|role="status"[^>]*id="statusAnnounce"', html)
+    obs = run_harness(tmp_path, "status_live")
+    assert obs["announced"] == obs["shown"] == "model connected" and obs["inButton"] == 0
