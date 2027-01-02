@@ -324,6 +324,7 @@ def test_the_log_follows_the_stream_only_while_the_reader_is_at_its_end(tmp_path
     obs = run_harness(tmp_path, "scroll_follow")
     assert obs["hasHandler"]
     assert obs["atEnd"] == {"atBottom": True, "jumpHidden": True}  # the log itself is moved to its end
+    assert obs["offeredAtOnce"] is False  # C15: the button shows when the reader scrolls up, not only when text next arrives
     assert obs["scrolledUp"]["scrollTop"] == 100 and obs["scrolledUp"]["scrolls"] == 0
     assert obs["scrolledUp"]["jumpHidden"] is False  # text still arrives
     assert obs["scrolledUp"]["text"].endswith("abcd")
@@ -465,6 +466,8 @@ def test_a_closing_fence_may_carry_citations_and_punctuation(parser_fixes):  # A
     assert parser_fixes["closers"]["```    [S1]"]["cites"] == "[S1]"
     assert parser_fixes["closers"]["``` ([S1])"]["cites"] == "[S1]"
     assert parser_fixes["closers"]["```."]["cites"] == ""
+    for odd in ("```\u00a0\u00a0[S1]\u00a0\u00a0", "```\u2009[S1]\u3000"):  # C14: no-break, thin and wide spaces are spaces
+        assert parser_fixes["closers"][odd]["cites"] == "[S1]", odd
 
 
 def test_an_opening_fence_keeps_its_language_and_moves_citations_out_of_the_code(parser_fixes):  # A8

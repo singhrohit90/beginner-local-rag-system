@@ -332,7 +332,7 @@ const SCENARIOS = {
     out.inlineFence = { kinds: kinds(inline), blocks: blocksOf(page, inline), cited: cited(inline) };
     out.proseTicks = { kinds: kinds("Use ``` to start a block, then [S1]."), cited: cited("Use ``` to start a block, then [S1].") };
     out.closers = {};
-    for (const tail of ["```    [S1]", "``` ([S1])", "```.", "``` [S1]. "]) {
+    for (const tail of ["```    [S1]", "``` ([S1])", "```.", "``` [S1]. ", "```\u00a0\u00a0[S1]\u00a0\u00a0", "```\u2009[S1]\u3000"]) {  // C14: the model writes no-break and wide spaces
       const b = blocksOf(page, "```sh\nls\n" + tail + "\nAfter [S2].");
       out.closers[tail] = { kinds: b.map((x) => x.type).join(","), closed: b[0].closed, cites: b[0].cites, code: b[0].code };
     }
@@ -552,6 +552,7 @@ const SCENARIOS = {
     // the log itself is set to its end: scrollIntoView("nearest") does nothing for an answer taller than the log
     out.atEnd = { atBottom: atEnd(), jumpHidden: jump.hidden };
     at(100);  // the reader scrolls up
+    out.offeredAtOnce = jump.hidden;  // C15: before any further text arrives
     scrolls.length = 0;
     for (const ch of "cd") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
     out.scrolledUp = { scrollTop: log.scrollTop, scrolls: scrolls.length, jumpHidden: jump.hidden, text: textOf(answerMsg(page)) };

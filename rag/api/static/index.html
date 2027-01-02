@@ -60,8 +60,8 @@
   .a.sel { border-color: var(--accent); }
   .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); margin-right: 4px; }
   .tag.bad { color: var(--bad); border-color: var(--bad); } .tag.warn { color: var(--warn); border-color: var(--warn); }
-  form.ask { display: grid; gap: 6px; margin-top: 8px; }
-  form.ask .controls { display: flex; gap: 6px; align-items: center; }
+  form.ask { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 8px; }  /* minmax: a wide row must not widen the box above it */
+  form.ask .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }  /* wraps in a narrow window instead of scrolling */
   form.ask .controls button.primary { margin-left: auto; }
   textarea { width: 100%; min-height: 64px; max-height: 240px; resize: vertical; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
   .skeleton .bar { height: 12px; border-radius: 4px; margin: 6px 0; background: linear-gradient(90deg, var(--line) 25%, var(--bg) 50%, var(--line) 75%); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
@@ -226,12 +226,16 @@ function fenceAt(line) {
   return null;
 }
 
+// The model writes no-break, thin and wide spaces; to a reader they are spaces, so a closing fence or a line of
+// citations that uses them must still count (one linear pass; a line break is kept).
+const plainSpaces = (s) => s.replace(/[^\S\n]/g, " ");
+
 function closesFence(line, ticks) {  // null, or the citations on the closing line (only citations and punctuation may follow)
   const text = line.trimStart();
   let n = 0;
   while (text[n] === "`") n++;
   if (n < ticks) return null;
-  const rest = text.slice(n);
+  const rest = plainSpaces(text.slice(n));
   return CLOSE_TAIL.test(rest) ? citesIn(rest) : null;
 }
 
@@ -242,7 +246,7 @@ function parseBlocks(text) {
   const textLine = (line) => {
     if (!line.trim()) { endPara(); return; }
     const last = blocks[blocks.length - 1];
-    if (!para && last && last.type === "code" && last.closed && ONLY_CITES.test(line)) {
+    if (!para && last && last.type === "code" && last.closed && ONLY_CITES.test(plainSpaces(line))) {
       last.cites += (last.cites ? " " : "") + line.trim();  // a line of citations under a box belongs to the box
       return;
     }
@@ -447,6 +451,7 @@ function onScrolled() {
   else if (v.max - v.top >= 0 && v.max - v.top <= 40) following = true;  // below the log's end (a negative gap) is not "at the end"  // text arriving makes the log longer but never moves scrollTop, so it cannot stop us
   lastTop = v.top;
   if (following) showJump(false);
+  else if ($("log").children.length && $("jump").hidden) showJump(true);  // offered at once, not only when the next text arrives (the stream may have ended or paused)
 }
 $("log").onscroll = onScrolled;
 window.addEventListener("scroll", onScrolled);
