@@ -599,10 +599,23 @@ function citeNodes(n, cx) {
   return out;
 }
 
+// The one <a> on the page. Its address comes only from a checked document id and a whole page number, never from
+// answer, passage or file-name text; anything else gets no link.
+function pdfLink(p) {
+  if (typeof p.doc_id !== "string" || !/^[0-9a-f]{12}$/.test(p.doc_id)) return "";
+  if (!Number.isInteger(p.page_start) || p.page_start < 1) return "";
+  const a = el("a", { class: "pdflink", target: "_blank", rel: "noopener noreferrer" });
+  a.href = `/v1/documents/${p.doc_id}/source#page=${p.page_start}`;
+  a.textContent = `Open PDF at page ${p.page_start}`;
+  return a;
+}
+
 function sourceCard(p, cited) {
+  const link = pdfLink(p), pages = el("div", { class: "meta" });
+  if (link) pages.append(link, `  (${pagesOf(p)})`); else pages.append(pagesOf(p));
   const card = el("div", { class: "passage source" + (cited ? " cited" : ""), tabIndex: -1 },
     el("div", {}, el("strong", {}, p.label), "  ", p.doc_name, cited ? el("span", { class: "tag" }, "cited") : ""),
-    el("div", { class: "meta" }, pagesOf(p)), el("pre", {}, p.text),
+    pages, el("pre", {}, p.text),
     el("details", {}, el("summary", { class: "meta" }, "Details"), el("div", { class: "meta" }, `score ${p.score} · ${p.chunk_id}`)));
   if (lastCite) {
     const back = el("button", { type: "button", class: "more", textContent: "Back to answer" });

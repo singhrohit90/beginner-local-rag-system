@@ -965,3 +965,42 @@ def test_repeated_document_ids_are_one_single_document_conversation(tmp_path):
 
     follow = client.post(f"/v1/documents/{doc_id}/ask", json={"question": "and on failure?", "conversation_id": cid})
     assert follow.status_code == 200 and follow.json()["conversation_id"] == cid and follow.json()["turn"] == 2
+
+
+def test_the_owner_gets_the_source_pdf_with_safe_headers(two_users):
+    client, service, who = two_users
+    pdf = make_pdf(REPLICATION)
+    doc_id = upload(client, pdf).json()["id"]
+    response = client.get(f"/v1/documents/{doc_id}/source")
+    assert response.status_code == 200 and response.content == pdf
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"] == 'inline; filename="document.pdf"'
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["cross-origin-resource-policy"] == "same-origin"
+
+
+def test_a_foreign_unknown_malformed_and_deleted_source_get_the_identical_404(two_users):
+    client, service, who = two_users
+    alice_doc = upload(client, make_pdf(REPLICATION)).json()["id"]
+    gone = upload(client, make_pdf(COMPACTION), name="gone.pdf").json()["id"]
+    assert client.delete(f"/v1/documents/{gone}").status_code == 204
+    who["name"] = "bob"
+    seen = set()
+    for doc_id in (alice_doc, "0" * 12, "not-an-id", "A" * 12, gone):
+        response = client.get(f"/v1/documents/{doc_id}/source")
+        assert response.status_code == 404, doc_id
+        seen.add((response.content, response.headers["content-type"]))
+    who["name"] = "alice"
+    response = client.get(f"/v1/documents/{gone}/source")
+    assert response.status_code == 404
+    seen.add((response.content, response.headers["content-type"]))
+    assert len(seen) == 1 and json.loads(next(iter(seen))[0]) == {"detail": "no such document"}
+
+
+def test_the_source_owner_is_not_taken_from_a_header_or_query(two_users):
+    client, service, who = two_users
+    alice_doc = upload(client, make_pdf(REPLICATION)).json()["id"]
+    who["name"] = "bob"
+    response = client.get(f"/v1/documents/{alice_doc}/source?owner=alice", headers={"X-Owner": "alice"})
+    assert response.status_code == 404

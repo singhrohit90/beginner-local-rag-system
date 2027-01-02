@@ -309,6 +309,16 @@ def test_a_hostile_answer_makes_no_element_link_or_handler(tmp_path):
     assert panel["text"].count("<img src=x onerror=alert(1)>") == 2 and "<script>alert(1)</script>" in panel["text"]
 
 
+def test_the_source_card_links_to_the_pdf_only_for_a_checked_id_and_page(tmp_path):
+    obs = run_harness(tmp_path, "pdf_link")
+    assert obs["cardCount"] == 13
+    assert obs["links"] == [{"text": "Open PDF at page 539", "href": "/v1/documents/0123456789ab/source#page=539",
+                             "target": "_blank", "rel": "noopener noreferrer"}]  # the 12 hostile or malformed cards get none
+    for link in obs["links"]:
+        assert re.fullmatch(r"/v1/documents/[0-9a-f]{12}/source#page=[1-9]\d*", link["href"])
+    assert "A" not in obs["log"]["tags"] and obs["violations"] == []
+
+
 def test_a_citation_is_a_button_only_for_a_source_of_the_same_answer(tmp_path):
     obs = run_harness(tmp_path, "citations")
     # streaming: styled text, and the panel does not show the previous answer's sources under the new question

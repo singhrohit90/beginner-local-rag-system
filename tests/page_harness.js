@@ -395,6 +395,22 @@ const SCENARIOS = {
     return { streaming, afterFirst, afterSecond, opened, backToButton };
   },
 
+  // The only <a> is the source card's PDF link, built from a checked document id and a whole page number.
+  async pdf_link(page) {
+    const good = "0123456789ab";
+    const mk = (label, doc_id, page_start) => ({ label, doc_id, doc_name: "d.pdf", text: "T" + label, page_start, page_end: page_start, score: 0.5, chunk_id: "c" + label });
+    const passages = [mk("S1", good, 539), mk("S2", good.toUpperCase(), 5), mk("S3", good + "0", 5), mk("S4", "../../etc/x", 5),
+                      mk("S5", good, 0), mk("S6", good, -3), mk("S7", good, 5.5), mk("S8", good, "5#x"), mk("S9", good, "7"),
+                      mk("S10", undefined, 5), mk("S11", 1234, 5), mk("S12", good + "\n", 5), mk("S13", HOSTILE, 5)];
+    page.state.replies.push({ final: finalEvent(A_ID, { answer: "See [S1] [S2].", citations: ["S1", "S2"], passages }) });
+    await ask(page, "q");
+    const panel = page.$("detail");
+    const links = findAll(panel, (n) => n.tagName === "A");
+    return { links: links.map((a) => ({ text: textOf(a), href: a.href, target: a.target, rel: a.rel })),
+             cardCount: findAll(panel, hasClass("source")).length, panelText: textOf(panel),
+             log: { tags: tagsOf(answerMsg(page)).slice(1) }, violations: violations(answerMsg(page)) };
+  },
+
   async follow_up(page) {
     page.state.replies.push({ final: finalEvent(A_ID) }, { final: finalEvent(A_ID, { turn: 2 }) });
     await ask(page, "How does replication survive a node failure?");

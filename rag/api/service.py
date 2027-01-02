@@ -198,6 +198,16 @@ class DocumentService:
             raise NotFound(doc_id)
         return status
 
+    def source_pdf(self, doc_id: str, owner: str) -> bytes:
+        """The uploaded PDF's bytes. The owner check comes first, so another owner's id, an unknown or
+        malformed id and a deleted document all raise the same NotFound. Bytes, not a file handle: an open
+        file blocks deletion on Windows (uploads are limited to 50 MB)."""
+        self.get(doc_id, owner)
+        try:
+            return (self._dir(doc_id) / "source.pdf").read_bytes()
+        except OSError:
+            raise NotFound(doc_id)
+
     @classmethod
     def list_in(cls, root: Path, owner: str) -> List[Dict[str, Any]]:
         """The owner's documents read straight from the upload folders, with no models loaded. The API

@@ -36,7 +36,7 @@ import anyio
 from starlette.types import ASGIApp, Receive, Scope, Send
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import iterate_in_threadpool, run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from pydantic import BaseModel, Field
 
@@ -308,6 +308,19 @@ def create_app(
             return svc().get(doc_id, owner)
         except NotFound:
             raise HTTPException(404, "no such document")
+
+    @v1.get("/documents/{doc_id}/source")
+    def get_source(doc_id: str, owner: str = Depends(current_owner)) -> Response:
+        try:
+            data = svc().source_pdf(doc_id, owner)
+        except NotFound:
+            raise HTTPException(404, "no such document")
+        return Response(data, media_type="application/pdf", headers={
+            "Content-Disposition": 'inline; filename="document.pdf"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "private, no-store",
+            "Cross-Origin-Resource-Policy": "same-origin",
+        })
 
     @v1.delete("/documents/{doc_id}", status_code=204)
     def delete_document(doc_id: str, owner: str = Depends(current_owner)) -> None:
