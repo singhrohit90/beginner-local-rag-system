@@ -446,6 +446,25 @@ def test_copy_takes_no_trailing_whitespace_and_announces_what_happened(box_fixes
     assert box_fixes["fallbackText"] == "Press Ctrl+C" == box_fixes["fallbackAria"]
 
 
+def test_an_about_answer_cites_profiles_by_their_d_labels(tmp_path):  # A1
+    obs = run_harness(tmp_path, "about")
+    assert [b["text"] for b in obs["buttons"]] == ["[D1]", "[D2]", "[D2]"]  # [D9] names no profile: text; the footer's [D2] counts
+    assert obs["buttons"][0]["title"] == "Source D1: one.pdf"
+    assert "[D9]" in obs["text"]
+    assert "cited: D1, D2" in obs["panelHead"] and "none" not in obs["panelHead"]
+    assert [c["cited"] for c in obs["cards"]] == [True, True, False]
+    assert [c["hl"] for c in obs["afterClick"]["cards"]] == [True, False, False]  # the button opens and marks its profile
+    assert "OPENING-D1" in obs["afterClick"]["focused"]
+
+
+def test_the_dark_mode_and_highlight_rules_come_after_the_rules_they_override(tmp_path):  # A2
+    css = style_text(tmp_path)
+    base = css.index("button.primary { background: var(--accent); color: #fff")
+    dark = css.index("button.primary { color: #14171d")
+    assert dark > base and css.rindex("prefers-color-scheme: dark", 0, dark) > base  # inside a dark-mode block that follows it
+    assert css.index(".passage.hl") > css.index(".passage.cited")  # equal specificity: the later rule wins
+
+
 def test_a_failed_answer_keeps_its_error_lines_apart(box_fixes, tmp_path):  # A11
     assert box_fixes["errText"] == ["500: first line\nsecond line"]
     assert re.search(r"\.a \.errtext\s*\{[^}]*white-space:\s*pre-wrap", style_text(tmp_path))

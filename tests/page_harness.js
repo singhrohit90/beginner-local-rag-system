@@ -146,7 +146,10 @@ function makeFetch(state) {
       }
       throw new Error("bad reply " + JSON.stringify(reply));
     }
-    if (url === "/v1/ask-about" && method === "POST") throw new Error("ask-about is not used by these scenarios");
+    if (url === "/v1/ask-about" && method === "POST") {
+      if (!state.aboutReplies.length) throw new Error("no reply queued for /v1/ask-about");
+      return jsonResponse(200, state.aboutReplies.shift());
+    }
     throw new Error("unexpected request " + method + " " + url);
   };
 }
@@ -166,7 +169,7 @@ function docRecord(id, name) {
 }
 
 async function boot(script) {
-  const state = { calls: [], replies: [], held: null, clipboard: [], docs: [docRecord("d1", "a.pdf"), docRecord("d2", "b.pdf")] };
+  const state = { calls: [], replies: [], aboutReplies: [], held: null, clipboard: [], docs: [docRecord("d1", "a.pdf"), docRecord("d2", "b.pdf")] };
   const document = makeDocument();
   // The page's timers never fire, so polling and status checks cannot race a scenario.
   const globals = {
@@ -444,6 +447,22 @@ const SCENARIOS = {
     back.onclick({ stopPropagation() {} });
     const backToButton = focused.el === button;
     return { streaming, afterFirst, afterSecond, opened, backToButton };
+  },
+
+  // "About the documents": the server labels profiles D1, D2 and cites them as D labels; the panel and the answer must follow.
+  async about(page) {
+    const prof = (label, name) => ({ label, name, pages: 12, toc: [{ level: 1, title: "Intro", page: 1 }], toc_total: 1, withheld: [], opening_page: 1, opening: "OPENING-" + label });
+    page.$("mode").value = "about";
+    page.state.aboutReplies.push(finalEvent(null, { answer: "Compare [D1] with [D2], not [D9].\n\n```sh\nls\n```  [D2]", citations: ["D1", "D2"],
+                                                    profiles: [prof("D1", "one.pdf"), prof("D2", "two.pdf"), prof("D3", "three.pdf")] }));
+    await ask(page, "compare them");
+    const msg = answerMsg(page), panel = page.$("detail");
+    const buttons = findAll(msg, (n) => n.tagName === "BUTTON" && n.classList.contains("cite"));
+    const cards = () => findAll(panel, hasClass("passage")).map((c) => ({ cited: c.classList.contains("cited"), hl: c.classList.contains("hl"), text: textOf(c) }));
+    const out = { buttons: buttons.map((b) => ({ text: textOf(b), title: b.title })), text: textOf(msg), panelHead: textOf(panel.children[0]), cards: cards() };
+    buttons.find((b) => textOf(b) === "[D1]").onclick({ stopPropagation() {} });
+    out.afterClick = { cards: cards(), focused: focused.el ? textOf(focused.el) : null };
+    return out;
   },
 
   // The only <a> is the source card's PDF link, built from a checked document id and a whole page number.

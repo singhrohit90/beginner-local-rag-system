@@ -14,7 +14,6 @@
     :root { --bg: #14171d; --panel: #1c212b; --text: #e6e9ef; --muted: #99a2b3; --line: #2c3340;
             --accent: #7da2ff; --good: #5fcf92; --bad: #ff8a80; --warn: #e8b64a;
             --code-bg: #0f1218; --code-head: #232936; --code-line: #6b7588; }
-    button.primary { color: #14171d; }  /* white on this blue is 2.48:1; this is 7.25:1 */
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); }
@@ -40,7 +39,6 @@
   .a code { font: 12.5px/1.4 ui-monospace, monospace; background: var(--code-bg); padding: 0 4px; border-radius: 4px; }
   .cite { color: var(--accent); }
   button.cite { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
-  .passage.hl { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
   .passage:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   #detail details > summary { cursor: pointer; margin: 6px 0; }
   #detail details details > summary { margin: 4px 0 0; }
@@ -76,9 +74,13 @@
   button.more { padding: 0 8px; font-size: 12px; }
   button, select { padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  @media (prefers-color-scheme: dark) {  /* after the rule it overrides: equal specificity, the later one wins */
+    button.primary { color: #14171d; }  /* white on this blue is 2.48:1; this is 7.25:1 */
+  }
   button:disabled { opacity: .5; cursor: default; }
   .passage { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
   .passage.cited { border-color: var(--good); }
+  .passage.hl { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }  /* after .cited: the opened source shows its accent */
   .passage pre { margin: 6px 0 0; white-space: pre-wrap; font: 12px/1.45 ui-monospace, monospace; max-height: 180px; overflow: auto; }
   table { border-collapse: collapse; width: 100%; font-size: 12px; } td, th { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); }
   #upload { display: grid; gap: 6px; margin-bottom: 12px; }
@@ -175,9 +177,10 @@ async function api(path, options) {
 // ---- Answer text -> blocks and inline pieces: plain data, no DOM. Every pass is linear and nothing but a
 // marker is ever dropped. Only **bold**, `code`, fenced code, lists, "#" lines and [S<n>] citations are read;
 // tables, images, [text](url), HTML and bare URLs stay exactly as written.
-const CLOSE_TAIL = /^[ \t.,;:!?()]*(?:\[ ?S\d{1,3}(?:, ?S\d{1,3}){0,9} ?\][ \t.,;:!?()]*)*$/;
-const ONLY_CITES = /^[ \t]*(?:\[[ ]?S\d{1,3}(?:, ?S\d{1,3}){0,9}[ ]?\][ \t.,]{0,3})+$/;
-const CITE_EACH = /\[ ?S\d{1,3}(?:, ?S\d{1,3}){0,9} ?\]/g;
+// A citation label is S<n> (a passage) or D<n> (a document profile, in "about the documents" answers).
+const CLOSE_TAIL = /^[ \t.,;:!?()]*(?:\[ ?[SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9} ?\][ \t.,;:!?()]*)*$/;
+const ONLY_CITES = /^[ \t]*(?:\[[ ]?[SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9}[ ]?\][ \t.,]{0,3})+$/;
+const CITE_EACH = /\[ ?[SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9} ?\]/g;
 const LANG = /^[A-Za-z0-9+#._-]{1,20}$/;
 const ITEM = /^([ \t]{0,12})(?:([-*+])|(\d{1,4})[.)])[ \t]+(\S.*)$/;
 const MARK_ONLY = /^([ \t]{0,12})(?:([-*+])|(\d{1,4})[.)])[ \t]+$/;
@@ -264,8 +267,8 @@ function parseBlocks(text) {
 // A marker may be removed only where that cannot glue two pieces of a word or URL together: the output
 // filter judged the text WITH the markers, so "htt**ps**://x" must not be shown as "https://x".
 const opensHere = (s, i) => i === 0 || /[\s(]/.test(s[i - 1]);
-const closesHere = (s, i) => i >= s.length || /^(?:\s|[.,;:!?)]+(?:\s|$)| ?\[ ?S\d)/.test(s.slice(i, i + 12));
-const CITE = /^\[ ?(S\d{1,3}(?:, ?S\d{1,3}){0,9}) ?\]/;
+const closesHere = (s, i) => i >= s.length || /^(?:\s|[.,;:!?)]+(?:\s|$)| ?\[ ?[SD]\d)/.test(s.slice(i, i + 12));
+const CITE = /^\[ ?([SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9}) ?\]/;
 
 function parseInline(text, inBold = false) {
   const out = [];
@@ -638,9 +641,10 @@ function sourceLabels(r) {
 }
 
 // The labels the shown answer cites, read by the page's own parser so "[ S1 ]" and "[S1, S2]" count. A withheld
-// answer is not shown, so its citations are the server's.
+// answer is not shown, so its citations are the server's; so are those of an "about the documents" answer, whose
+// labels are the profiles' D1, D2 ....
 function citedLabels(r) {
-  if (r.blocked && r.blocked.length) return new Set(r.citations);
+  if (r.profiles || (r.blocked && r.blocked.length)) return new Set(r.citations || []);
   const found = new Set();
   const see = (nodes) => { for (const n of nodes) { if (n.type === "cite") n.labels.forEach((l) => found.add(l)); else if (n.type === "bold") see(n.kids); } };
   for (const b of parseBlocks(r.answer || "")) see(parseInline(b.type === "code" ? b.cites : b.text));
