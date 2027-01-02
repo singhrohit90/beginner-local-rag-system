@@ -215,7 +215,7 @@ def test_a_failed_ask_leaves_one_bubble_and_the_page_has_no_second_one(tmp_path)
     client, _ = make_client(tmp_path)
     page = client.get("/").text
     assert "const failed" not in page  # the old second bubble is gone
-    assert 'msg.append(el("br"), longText(err.message))' in page  # the reason goes into the same bubble, folded when long
+    assert 'msg.append(el("br"), el("span", { class: "errtext" }, longText(err.message)))' in page  # the reason goes into the same bubble, folded when long
 
 
 # ---- fixes from the ultrareview of the API, OpenSearch and security work ----------------------------

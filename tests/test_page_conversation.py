@@ -301,12 +301,109 @@ def test_a_hostile_answer_makes_no_element_link_or_handler(tmp_path):
             assert literal in shown["text"], literal
         assert shown["text"].count("https://evil.test") == 1  # the split URL was not put back together
     assert obs["during"]["buttons"] == []  # while streaming there are no sources, so a citation is not pressable
-    assert sorted(obs["buttons"]) == ["Copy", "[S1]"]  # Copy and the one citation that names a source; [S9] and [S1](...) are text
+    # Copy, the answer's "Show sources" and the one citation that names a source; [S9] and [S1](...) are text
+    assert sorted(obs["buttons"]) == ["Copy", "Show sources", "[S1]"]
     assert obs["error"] == ""
     # the same strings as a file name and as passage text: shown as text in the panel, and nothing made from them
     panel = obs["panel"]
     assert panel["violations"] == [] and not {"IMG", "SCRIPT", "A", "IFRAME"} & set(panel["tags"])
     assert panel["text"].count("<img src=x onerror=alert(1)>") == 2 and "<script>alert(1)</script>" in panel["text"]
+
+
+def test_the_source_card_links_to_the_pdf_only_for_a_checked_id_and_page(tmp_path):
+    obs = run_harness(tmp_path, "pdf_link")
+    assert obs["cardCount"] == 13
+    assert obs["links"] == [{"text": "Open PDF at page 539", "href": "/v1/documents/0123456789ab/source#page=539",
+                             "target": "_blank", "rel": "noopener noreferrer"}]  # the 12 hostile or malformed cards get none
+    for link in obs["links"]:
+        assert re.fullmatch(r"/v1/documents/[0-9a-f]{12}/source#page=[1-9]\d*", link["href"])
+    assert "A" not in obs["log"]["tags"] and obs["violations"] == []
+
+
+def test_the_log_follows_the_stream_only_while_the_reader_is_at_its_end(tmp_path):
+    obs = run_harness(tmp_path, "scroll_follow")
+    assert obs["hasHandler"]
+    assert obs["atEnd"] == {"atBottom": True, "jumpHidden": True}  # the log itself is moved to its end
+    assert obs["offeredAtOnce"] is False  # C15: the button shows when the reader scrolls up, not only when text next arrives
+    assert obs["scrolledUp"]["scrollTop"] == 100 and obs["scrolledUp"]["scrolls"] == 0
+    assert obs["scrolledUp"]["jumpHidden"] is False  # text still arrives
+    assert obs["scrolledUp"]["text"].endswith("abcd")
+    assert obs["afterGrowth"] == {"atBottom": True}  # a long block arriving does not stop the following
+    assert obs["afterJump"] == {"scrolled": True, "jumpHidden": True}
+    assert obs["final"]["scrolls"] == 0  # the finished answer does not pull a reader who scrolled up back down
+    assert obs["newQuestion"] == {"atBottom": True, "jumpHidden": True}  # a new question follows again
+
+
+def test_scrolling_back_to_the_end_resumes_following_when_the_layout_shifts(tmp_path):  # B2
+    obs = run_harness(tmp_path, "scroll_resume")
+    assert obs["scrolledUp"] == {"following": False, "jumpHidden": False}
+    # reaching the end hides the button, the log grows 37 px and scrollTop is clamped down: still the reader at the end
+    assert obs["backAtEnd"] == {"following": True, "jumpHidden": True, "atEnd": True}
+    assert obs["afterToken"] == {"following": True, "jumpHidden": True, "atEnd": True}
+    assert obs["afterErrorRemoved"]["following"] is True and obs["afterErrorRemoved"]["jumpHidden"] is True
+
+
+def test_the_jump_button_overlays_the_log_so_showing_it_never_resizes_the_log(tmp_path):  # B2
+    css = style_text(tmp_path)
+    assert re.search(r"#jump\s*\{[^}]*position:\s*(absolute|fixed)", css)
+    assert re.search(r'<div id="logwrap">\s*<div id="log"></div>\s*<button[^>]*id="jump"', page_text(tmp_path))
+
+
+def test_a_narrow_window_is_followed_by_scrolling_the_window(tmp_path):  # B1, B9
+    obs = run_harness(tmp_path, "scroll_window")
+    assert obs["following"] == {"scrollY": 1200, "jumpHidden": True}  # the log's end (2000) at the window's foot (800)
+    assert obs["scrolledUp"] == {"scrollY": 400, "jumpHidden": False}  # stays where the reader is; the way back is offered
+    assert obs["afterJump"] == {"scrollY": 1600, "jumpHidden": True, "focusIsQuestion": True}  # the button hid itself: focus moves on
+    assert obs["resumed"] == {"scrollY": 2000, "jumpHidden": True}
+
+
+def test_a_finished_answer_leaves_a_following_reader_at_the_end(tmp_path):  # B3
+    obs = run_harness(tmp_path, "scroll_final")
+    for key in ("tall", "tallFailed"):
+        assert obs[key] == {"atEnd": True, "scrolls": 0, "jumpHidden": True}, key  # no jump back to the first line
+    for key in ("short", "shortFailed"):
+        assert obs[key] == {"atEnd": True, "scrolls": 1, "jumpHidden": True}, key  # it fits: brought fully into view
+
+
+def test_an_answer_is_announced_once_and_sources_and_documents_work_by_keyboard(tmp_path):
+    obs = run_harness(tmp_path, "keyboard_access")
+    assert obs["whileStreaming"] == "" and obs["afterFinal"] == obs["afterSecond"] == "Answer ready"
+    assert obs["liveInsideLog"] == 0  # the streamed text is not a live region
+    assert obs["answerCount"] == 2 and obs["showCounts"] == [1, 1] and obs["types"] == ["button", "button"]
+    assert "PASSAGE-TWO" in obs["panelBefore"] and "PASSAGE-TWO" not in obs["panelAfter"] and "PASSAGE-ONE" in obs["panelAfter"]
+    assert obs["focus"] is True and obs["firstSelected"] is True
+    assert obs["docButtons"] == [[{"tag": "BUTTON", "type": "button", "text": "a.pdf"}], [{"tag": "BUTTON", "type": "button", "text": "b.pdf"}]]
+    assert obs["selectedRow"] == [False, True] and obs["focusIsNameButton"] is True  # a redraw keeps the focus
+
+
+def test_show_sources_opens_cards_with_a_way_back_to_its_button(tmp_path):  # B8
+    obs = run_harness(tmp_path, "keyboard_access")
+    assert obs["backCount"] == 1 and obs["backFocusIsShowButton"] is True
+
+
+def test_a_list_redraw_keeps_the_focus_on_the_document_name(tmp_path):  # B4
+    obs = run_harness(tmp_path, "focus_survives_refresh")
+    assert obs == {"replaced": True, "focusIsNewButton": True, "focusText": "b.pdf", "questionKeepsFocus": True}
+
+
+def test_the_status_light_is_a_real_button(tmp_path):  # B5
+    page = page_text(tmp_path)
+    assert re.search(r'<button type="button" id="status"', page)
+    assert 'id="status" tabindex' not in page and '<span id="status"' not in page
+    assert re.search(r"#status\s*\{[^}]*background:\s*none", style_text(tmp_path))  # it keeps the look of a plain label
+
+
+def test_a_failed_question_is_announced(tmp_path):  # B10
+    obs = run_harness(tmp_path, "other_404")
+    assert obs["liveText"] == "No answer: the question failed"
+
+
+def test_the_page_has_a_polite_live_region_a_hidden_jump_button_and_focus_styles(tmp_path):
+    page = page_text(tmp_path)
+    assert re.search(r'<div id="live"[^>]*aria-live="polite"', page)
+    assert re.search(r'<button[^>]*id="jump"[^>]*hidden[^>]*>Jump to latest</button>', page)
+    for selector in ("a:focus-visible", "summary:focus-visible", "textarea:focus-visible", "select:focus-visible", "#detail:focus-visible"):
+        assert selector in page, selector
 
 
 def test_a_citation_is_a_button_only_for_a_source_of_the_same_answer(tmp_path):
@@ -333,3 +430,177 @@ def test_a_citation_is_a_button_only_for_a_source_of_the_same_answer(tmp_path):
     assert opened["panel"]["cards"][0]["hl"] and "PASSAGE ONE-S1" in opened["focusedText"]
     assert opened["msg1Selected"] and not opened["msg2Selected"]
     assert opened["panel"]["backButtons"] == 3 and obs["backToButton"] is True
+
+
+# ---- second review of the parser and the code box (findings A3-A12) ----------------------------------------
+
+@pytest.fixture(scope="module")
+def parser_fixes(tmp_path_factory):
+    return run_harness(tmp_path_factory.mktemp("parser_fixes"), "parser_fixes")
+
+
+@pytest.fixture(scope="module")
+def box_fixes(tmp_path_factory):
+    return run_harness(tmp_path_factory.mktemp("box_fixes"), "box_fixes")
+
+
+def style_text(tmp_path) -> str:
+    return re.search(r"<style>([\s\S]*?)</style>", page_text(tmp_path)).group(1)
+
+
+def test_a_fence_after_a_list_marker_or_after_text_opens_a_box_and_its_closer_closes_it(parser_fixes):  # A3
+    for key, cite in (("listFence", "S1"), ("inlineFence", "S2")):
+        got = parser_fixes[key]
+        assert got["kinds"].endswith("code,para"), got  # the text after the closing fence is prose again
+        code = next(b for b in got["blocks"] if b["type"] == "code")
+        assert code["lang"] == "bash" and code["code"] == "ls -l" and code["closed"] is True
+        assert got["cited"] == [cite]  # the citation after the box is counted
+    assert parser_fixes["listFence"]["kinds"] == "para,item,code,para"
+    assert parser_fixes["proseTicks"] == {"kinds": "para", "cited": ["S1"]}  # a bare "```" in a sentence is not a fence
+
+
+def test_a_closing_fence_may_carry_citations_and_punctuation(parser_fixes):  # A7
+    for tail, got in parser_fixes["closers"].items():
+        assert got["closed"] is True and got["kinds"] == "code,para", tail
+        assert got["code"] == "ls", tail
+    assert parser_fixes["closers"]["```    [S1]"]["cites"] == "[S1]"
+    assert parser_fixes["closers"]["``` ([S1])"]["cites"] == "[S1]"
+    assert parser_fixes["closers"]["```."]["cites"] == ""
+    for odd in ("```\u00a0\u00a0[S1]\u00a0\u00a0", "```\u2009[S1]\u3000"):  # C14: no-break, thin and wide spaces are spaces
+        assert parser_fixes["closers"][odd]["cites"] == "[S1]", odd
+
+
+def test_an_opening_fence_keeps_its_language_and_moves_citations_out_of_the_code(parser_fixes):  # A8
+    cites, words = parser_fixes["openCites"], parser_fixes["openWords"]
+    assert cites["lang"] == "bash" and cites["code"] == "ls" and cites["cites"] == "[S1]"
+    assert parser_fixes["openCitesCounted"] == ["S1"]
+    assert words["lang"] == "bash" and words["code"] == "ls" and words["note"] == "fast and loose"
+
+
+def test_a_stray_backtick_does_not_hide_a_citation(parser_fixes):  # A9
+    assert parser_fixes["strayTick"] == {"cited": ["S1"], "codes": ["q"]}
+
+
+def test_a_nested_list_indented_with_tabs_is_drawn_nested(parser_fixes):  # A10
+    assert parser_fixes["tabDepths"] == [0, 2, 3]
+
+
+def test_more_invisible_characters_are_flagged(parser_fixes):  # A5
+    assert parser_fixes["hidden"] == [True] * 11 and parser_fixes["plain"] is False
+
+
+def test_a_fence_pattern_is_not_quadratic_on_a_long_run_of_spaces(tmp_path):  # A6
+    obs = run_harness(tmp_path, "parser")
+    assert obs["quadMs"] < 300, obs["quadMs"]
+
+
+def test_copy_takes_no_trailing_whitespace_and_announces_what_happened(box_fixes):  # A4, A12
+    assert box_fixes["pre"] == "rm -r build"
+    assert box_fixes["clipboard"] == ["rm -r build"]  # a paste must not run by itself
+    assert box_fixes["ariaBefore"] == "Copy sh code"
+    assert box_fixes["copiedText"] == "Copied" == box_fixes["copiedAria"]
+    assert box_fixes["fallbackText"] == "Press Ctrl+C" == box_fixes["fallbackAria"]
+
+
+def test_an_about_answer_cites_profiles_by_their_d_labels(tmp_path):  # A1
+    obs = run_harness(tmp_path, "about")
+    assert [b["text"] for b in obs["buttons"]] == ["[D1]", "[D2]", "[D2]"]  # [D9] names no profile: text; the footer's [D2] counts
+    assert obs["buttons"][0]["title"] == "Source D1: one.pdf"
+    assert "[D9]" in obs["text"]
+    assert "cited: D1, D2" in obs["panelHead"] and "none" not in obs["panelHead"]
+    assert [c["cited"] for c in obs["cards"]] == [True, True, False]
+    assert [c["hl"] for c in obs["afterClick"]["cards"]] == [True, False, False]  # the button opens and marks its profile
+    assert "OPENING-D1" in obs["afterClick"]["focused"]
+
+
+def test_the_dark_mode_and_highlight_rules_come_after_the_rules_they_override(tmp_path):  # A2
+    css = style_text(tmp_path)
+    base = css.index("button.primary { background: var(--accent); color: #fff")
+    dark = css.index("button.primary { color: #14171d")
+    assert dark > base and css.rindex("prefers-color-scheme: dark", 0, dark) > base  # inside a dark-mode block that follows it
+    assert css.index(".passage.hl") > css.index(".passage.cited")  # equal specificity: the later rule wins
+
+
+def test_a_failed_answer_keeps_its_error_lines_apart(box_fixes, tmp_path):  # A11
+    assert box_fixes["errText"] == ["500: first line\nsecond line"]
+    assert re.search(r"\.a \.errtext\s*\{[^}]*white-space:\s*pre-wrap", style_text(tmp_path))
+
+
+# ---- third review: scroll, focus and Ask while streaming (findings C1, C2, C4, C6) --------------------------
+
+def test_a_reader_below_the_log_in_a_narrow_window_is_not_pulled_back_up(tmp_path):  # C1
+    obs = run_harness(tmp_path, "scroll_below")
+    assert obs["following"] == 1200
+    assert obs["below"] == 1700  # the window never scrolls backwards to the log's end
+    assert obs["up"] == 400  # and scrolling up still stops the following
+
+
+def test_the_pages_own_focus_calls_never_scroll_the_window(tmp_path):  # C2
+    obs = run_harness(tmp_path, "focus_options")
+    prevent = {"preventScroll": True}
+    assert obs["refresh"] == [prevent]
+    assert obs["nameClick"] and all(o == prevent for o in obs["nameClick"])
+    assert obs["jump"] == [prevent]
+    assert obs["afterAnswer"] == [prevent]
+
+
+def test_a_redraw_keeps_the_focus_on_a_checkbox_or_a_delete_button(tmp_path):  # C6
+    obs = run_harness(tmp_path, "focus_options")
+    assert obs["checkbox"] == {"replaced": True, "kept": True, "options": [{"preventScroll": True}]}
+    assert obs["delete"] == {"replaced": True, "kept": True, "options": [{"preventScroll": True}]}
+    assert obs["none"] == 0
+
+
+def test_ask_stays_off_while_an_answer_streams(tmp_path):  # C4
+    obs = run_harness(tmp_path, "send_while_streaming")
+    assert obs == {"atStart": True, "afterRedraw": True, "afterAnswer": False}
+
+
+# ---- third review: parser and code box (findings C3, C5, C8, C9) ---------------------------------------------
+
+def test_a_code_box_is_not_quadratic_on_a_long_run_of_spaces_before_text(tmp_path):  # C3
+    obs = run_harness(tmp_path, "box_timing")
+    assert obs["ms"] < 300, obs["ms"]  # the regex version took 15.7 s at 100,000 spaces
+
+
+def test_the_lead_in_test_skips_a_long_run_of_marks_in_one_pass(tmp_path):  # C5
+    assert run_harness(tmp_path, "parser")["marksMs"] < 300
+
+
+def test_a_bold_lead_in_ending_in_a_colon_still_opens_a_box(parser_fixes):  # C5
+    got = parser_fixes["boldLead"]
+    assert got["kinds"] == "para,code,para"
+    code = got["blocks"][1]
+    assert code["lang"] == "bash" and code["code"] == "ls" and code["closed"] is True
+    assert got["cited"] == ["S1"]
+    assert parser_fixes["boldLeadNoColon"] == "para"  # no colon: a fence in the middle of a sentence stays text
+
+
+def test_only_a_known_language_name_is_a_language(parser_fixes):  # C8
+    block = parser_fixes["importFence"]
+    assert block["lang"] == "" and block["note"] == "" and block["code"] == "import os\nprint(os.sep)"
+    assert parser_fixes["knownLangs"] == ["Python", "bash", "ps1", "Dockerfile", "md", "cpp"]
+    assert parser_fixes["unknownLang"]["lang"] == "" and parser_fixes["unknownLang"]["code"] == "foo\nx"
+
+
+def test_an_ordinary_emoji_is_not_a_hidden_character_but_a_lone_selector_is(tmp_path):  # C9
+    obs = run_harness(tmp_path, "emoji_box")
+    assert obs["emoji"]["buttons"] == ["Copy"] and "hidden" not in obs["emoji"]["headText"]
+    for name in ("lone", "zero", "twice"):
+        assert obs[name]["buttons"] == [] and "Contains hidden characters" in obs[name]["headText"], name
+
+
+# ---- third review: the sources panel and the status light (findings C10, C11) --------------------------------
+
+def test_a_profile_card_has_a_way_back_to_the_citation_that_opened_it(tmp_path):  # C10
+    obs = run_harness(tmp_path, "about")
+    assert obs["backCount"] == 3 and obs["backFocusIsCitation"] is True
+
+
+def test_the_status_text_is_announced_from_outside_the_button(tmp_path):  # C11
+    html = page_text(tmp_path)
+    button = re.search(r'<button[^>]*id="status"[^>]*>(.*?)</button>', html, re.S).group(1)
+    assert "role=" not in button and "aria-live" not in button  # a button's children are presentational
+    assert re.search(r'id="statusAnnounce"[^>]*role="status"|role="status"[^>]*id="statusAnnounce"', html)
+    obs = run_harness(tmp_path, "status_live")
+    assert obs["announced"] == obs["shown"] == "model connected" and obs["inButton"] == 0

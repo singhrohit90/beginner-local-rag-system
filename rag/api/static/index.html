@@ -14,7 +14,6 @@
     :root { --bg: #14171d; --panel: #1c212b; --text: #e6e9ef; --muted: #99a2b3; --line: #2c3340;
             --accent: #7da2ff; --good: #5fcf92; --bad: #ff8a80; --warn: #e8b64a;
             --code-bg: #0f1218; --code-head: #232936; --code-line: #6b7588; }
-    button.primary { color: #14171d; }  /* white on this blue is 2.48:1; this is 7.25:1 */
   }
   * { box-sizing: border-box; }
   body { margin: 0; font: 14px/1.5 system-ui, sans-serif; background: var(--bg); color: var(--text); }
@@ -28,9 +27,11 @@
   .state-ready { color: var(--good); } .state-failed { color: var(--bad); }
   .state-queued, .state-processing { color: var(--warn); }
   #chat { display: flex; flex-direction: column; }
-  #log { flex: 1; overflow: auto; }
+  #logwrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #log { flex: 1; min-height: 0; overflow: auto; }
   .msg { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; }
   .q { background: var(--bg); } .a { border: 1px solid var(--line); cursor: pointer; white-space: normal; }
+  .a .errtext { white-space: pre-wrap; }  /* an error keeps its line breaks although .a collapses them */
   .para, .item, .hd { white-space: pre-wrap; margin: 0 0 6px; overflow-wrap: anywhere; }
   .hd { font-weight: 600; }
   .item { padding-left: 1.6em; text-indent: -1.6em; }
@@ -39,7 +40,6 @@
   .a code { font: 12.5px/1.4 ui-monospace, monospace; background: var(--code-bg); padding: 0 4px; border-radius: 4px; }
   .cite { color: var(--accent); }
   button.cite { background: none; border: 0; padding: 0; font: inherit; color: var(--accent); text-decoration: underline; cursor: pointer; }
-  .passage.hl { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
   .passage:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
   #detail details > summary { cursor: pointer; margin: 6px 0; }
   #detail details details > summary { margin: 4px 0 0; }
@@ -47,35 +47,49 @@
   .codehead { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 6px 2px 10px; background: var(--code-head); color: var(--muted); font-size: 12px; }
   .codehead button { padding: 1px 8px; font-size: 12px; background: var(--code-head); color: var(--accent); border-color: var(--code-line); }
   .codebox pre { margin: 0; padding: 8px 10px; overflow-x: auto; white-space: pre; font: 12.5px/1.45 ui-monospace, monospace; color: var(--text); }
-  .codebox pre:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .codebox pre:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible, textarea:focus-visible,
+  select:focus-visible, input:focus-visible, #status:focus-visible, #detail:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  #jump { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); box-shadow: 0 1px 6px rgba(0, 0, 0, .3); }  /* over the log, so showing or hiding it never resizes the log */
+  #jump[hidden] { display: none; }
+  button.docname { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; font: inherit; color: inherit; }
+  button.showsrc { display: block; margin-top: 6px; padding: 0 8px; font-size: 12px; }
+  a.pdflink { color: var(--accent); }
   .a .codebox code { background: none; padding: 0; font: inherit; }
   .codefoot { padding: 2px 10px; background: var(--code-head); color: var(--muted); font-size: 12px; }
   .a.sel { border-color: var(--accent); }
   .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); margin-right: 4px; }
   .tag.bad { color: var(--bad); border-color: var(--bad); } .tag.warn { color: var(--warn); border-color: var(--warn); }
-  form.ask { display: grid; gap: 6px; margin-top: 8px; }
-  form.ask .controls { display: flex; gap: 6px; align-items: center; }
+  form.ask { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; margin-top: 8px; }  /* minmax: a wide row must not widen the box above it */
+  form.ask .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }  /* wraps in a narrow window instead of scrolling */
   form.ask .controls button.primary { margin-left: auto; }
   textarea { width: 100%; min-height: 64px; max-height: 240px; resize: vertical; padding: 8px; font: inherit; border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--text); }
   .skeleton .bar { height: 12px; border-radius: 4px; margin: 6px 0; background: linear-gradient(90deg, var(--line) 25%, var(--bg) 50%, var(--line) 75%); background-size: 200% 100%; animation: shimmer 1.2s infinite linear; }
   .skeleton .bar.short { width: 55%; }
   @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
   .head { display: flex; justify-content: space-between; align-items: center; }
-  #status { display: flex; align-items: center; gap: 6px; cursor: help; }
+  #status { display: flex; align-items: center; gap: 6px; cursor: help; background: none; border: 0; padding: 0; font: inherit; color: inherit; }  /* a real button (Enter and Space work) that looks like the old label */
   .light { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--muted); }
   .light.green { background: var(--good); } .light.amber { background: var(--warn); } .light.red { background: var(--bad); }
   #starting { color: var(--warn); margin-bottom: 8px; }
   button.more { padding: 0 8px; font-size: 12px; }
   button, select { padding: 7px 12px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--text); cursor: pointer; }
   button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  @media (prefers-color-scheme: dark) {  /* after the rule it overrides: equal specificity, the later one wins */
+    button.primary { color: #14171d; }  /* white on this blue is 2.48:1; this is 7.25:1 */
+  }
   button:disabled { opacity: .5; cursor: default; }
   .passage { border: 1px solid var(--line); border-radius: 6px; padding: 8px; margin-bottom: 8px; }
   .passage.cited { border-color: var(--good); }
+  .passage.hl { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }  /* after .cited: the opened source shows its accent */
   .passage pre { margin: 6px 0 0; white-space: pre-wrap; font: 12px/1.45 ui-monospace, monospace; max-height: 180px; overflow: auto; }
   table { border-collapse: collapse; width: 100%; font-size: 12px; } td, th { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); }
   #upload { display: grid; gap: 6px; margin-bottom: 12px; }
   #error { color: var(--bad); margin-top: 6px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } section { max-height: none; } }
+  @media (max-width: 900px) {
+    main { grid-template-columns: 1fr; height: auto; } section { max-height: none; }
+    #jump { position: fixed; bottom: 12px; }  /* the window scrolls here, not the log: stay in view */
+  }
 </style>
 </head>
 <body>
@@ -100,11 +114,16 @@
   <section id="chat">
     <div class="head">
       <h2 id="title">Select or upload a document</h2>
-      <span id="status" tabindex="0" role="status" title="Checking...">
+      <button type="button" id="status" title="Checking...">
         <span id="light" class="light"></span><small id="statusText" class="meta">checking</small>
-      </span>
+      </button>
+      <span id="statusAnnounce" class="sr-only" role="status" aria-live="polite">checking</span>  <!-- outside the button: its children are presentational to a screen reader -->
     </div>
-    <div id="log"></div>
+    <div id="logwrap">
+      <div id="log"></div>
+      <button type="button" id="jump" hidden>Jump to latest</button>
+    </div>
+    <div id="live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     <div id="error"></div>
     <form class="ask" id="ask">
       <textarea id="question" rows="3" placeholder="Ask a question (Enter sends, Shift+Enter adds a line)" maxlength="2000" disabled></textarea>
@@ -132,7 +151,7 @@
 
   <section>
     <h2>Sources</h2>
-    <div id="detail" class="meta">Click an answer to see its passages and stage timings.</div>
+    <div id="detail" class="meta" tabindex="-1">Click an answer to see its passages and stage timings.</div>
   </section>
 </main>
 
@@ -165,37 +184,96 @@ async function api(path, options) {
 // ---- Answer text -> blocks and inline pieces: plain data, no DOM. Every pass is linear and nothing but a
 // marker is ever dropped. Only **bold**, `code`, fenced code, lists, "#" lines and [S<n>] citations are read;
 // tables, images, [text](url), HTML and bare URLs stay exactly as written.
-const FENCE_OPEN = /^([ \t]{0,12})(`{3,})[ \t]*([^`]*)$/;
-const CITE_TAIL = /^[ \t]*((?:\[[ ]?S\d{1,3}(?:, ?S\d{1,3}){0,9}[ ]?\][ \t.,]{0,3})*)$/;
-const ONLY_CITES = /^[ \t]*(?:\[[ ]?S\d{1,3}(?:, ?S\d{1,3}){0,9}[ ]?\][ \t.,]{0,3})+$/;
+// A citation label is S<n> (a passage) or D<n> (a document profile, in "about the documents" answers).
+const CLOSE_TAIL = /^[ \t.,;:!?()]*(?:\[ ?[SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9} ?\][ \t.,;:!?()]*)*$/;
+const ONLY_CITES = /^[ \t]*(?:\[[ ]?[SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9}[ ]?\][ \t.,]{0,3})+$/;
+const CITE_EACH = /\[ ?[SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9} ?\]/g;
 const LANG = /^[A-Za-z0-9+#._-]{1,20}$/;
+// The first word after the ticks is a language only when it is one of these; "```import os" is code, not a label.
+const KNOWN_LANGS = new Set(["bash", "sh", "shell", "console", "python", "py", "js", "javascript", "ts", "typescript", "json", "yaml", "yml", "sql",
+  "html", "css", "xml", "ini", "toml", "diff", "text", "txt", "c", "cpp", "java", "go", "rust", "ruby", "php", "powershell", "ps1", "dockerfile",
+  "makefile", "markdown", "md", "code"]);
 const ITEM = /^([ \t]{0,12})(?:([-*+])|(\d{1,4})[.)])[ \t]+(\S.*)$/;
+const MARK_ONLY = /^([ \t]{0,12})(?:([-*+])|(\d{1,4})[.)])[ \t]+$/;
 const HEADING = /^#{1,6}[ \t]+(\S.*)$/;
+const citesIn = (s) => (s.match(CITE_EACH) || []).join(" ");
+const depthOf = (indent) => Math.min(3, indent.replace(/\t/g, "    ").length >> 1);  // a tab counts as four spaces
 
-function closesFence(line, ticks) {  // null, or what follows the closing ticks (only citations may)
+// "Run:", "**Run:**" and "_Run:_" all end in a colon; the closing marks are skipped by a loop, not a pattern.
+function endsWithColon(text) {
+  let end = text.trimEnd().length;
+  while (end > 0 && (text[end - 1] === "*" || text[end - 1] === "_")) end--;
+  return end > 0 && text[end - 1] === ":";
+}
+
+// Where a code fence opens on a line: what comes before it, how many ticks, the label after them. It opens at the
+// line start, after a list marker ("1. ```sh") or after text ending in a colon ("Run this: ```sh"); any other
+// "```" in a sentence is text. Found with indexOf and one scan, so it is linear however the line is built.
+function fenceAt(line) {
+  const at = line.indexOf("```");
+  if (at < 0) return null;
+  let end = at;
+  while (line[end] === "`") end++;
+  const label = line.slice(end);
+  if (label.includes("`")) return null;  // more ticks after the label: inline code
+  const before = line.slice(0, at), info = label.trim(), ticks = end - at;
+  if (!before.trim()) return before.length <= 12 ? { lead: "", mark: null, indent: before.length, ticks, info } : null;
+  const mark = MARK_ONLY.exec(before);
+  if (mark) return { lead: "", mark, indent: before.length, ticks, info };
+  if (endsWithColon(before) && (!info || LANG.test(info))) {
+    return { lead: before.trimEnd(), mark: null, indent: before.length - before.trimStart().length, ticks, info };
+  }
+  return null;
+}
+
+// The model writes no-break, thin and wide spaces; to a reader they are spaces, so a closing fence or a line of
+// citations that uses them must still count (one linear pass; a line break is kept).
+const plainSpaces = (s) => s.replace(/[^\S\n]/g, " ");
+
+function closesFence(line, ticks) {  // null, or the citations on the closing line (only citations and punctuation may follow)
   const text = line.trimStart();
   let n = 0;
   while (text[n] === "`") n++;
   if (n < ticks) return null;
-  const tail = CITE_TAIL.exec(text.slice(n));
-  return tail ? tail[1] : null;
+  const rest = plainSpaces(text.slice(n));
+  return CLOSE_TAIL.test(rest) ? citesIn(rest) : null;
 }
 
 function parseBlocks(text) {
   const lines = text.replace(/\r\n?/g, "\n").split("\n"), blocks = [];
   let para = null;
   const endPara = () => { para = null; };
+  const textLine = (line) => {
+    if (!line.trim()) { endPara(); return; }
+    const last = blocks[blocks.length - 1];
+    if (!para && last && last.type === "code" && last.closed && ONLY_CITES.test(plainSpaces(line))) {
+      last.cites += (last.cites ? " " : "") + line.trim();  // a line of citations under a box belongs to the box
+      return;
+    }
+    const item = ITEM.exec(line), head = item ? null : HEADING.exec(line);
+    if (item) { para = { type: "item", depth: depthOf(item[1]), marker: item[3] ? item[3] + "." : "\u2022", text: item[4] }; blocks.push(para); }
+    else if (head) { endPara(); blocks.push({ type: "heading", text: head[1] }); }
+    else if (para) para.text += "\n" + line;
+    else { para = { type: "para", text: line }; blocks.push(para); }
+  };
   for (let i = 0; i < lines.length; i++) {
-    const line = lines[i], open = FENCE_OPEN.exec(line);
+    const line = lines[i], open = fenceAt(line);
     if (open) {
+      if (open.lead) textLine(open.lead);
+      if (open.mark) blocks.push({ type: "item", depth: depthOf(open.mark[1]), marker: open.mark[3] ? open.mark[3] + "." : "\u2022", text: "" });
       endPara();
-      const indent = open[1].length, ticks = open[2].length, info = open[3].trim();
+      const indent = open.indent, ticks = open.ticks, info = open.info;
       const code = [];
-      const block = { type: "code", lang: "", code: "", cites: "", closed: false };
-      if (LANG.test(info)) block.lang = info; else if (info) code.push(info);  // an odd label is shown, never lost
+      const block = { type: "code", lang: "", note: "", code: "", cites: "", closed: false };
+      const space = info.search(/\s/), first = space < 0 ? info : info.slice(0, space);
+      let label = info;
+      if (KNOWN_LANGS.has(first.toLowerCase())) { block.lang = first; label = info.slice(first.length).trim(); }
+      else if (info && !ONLY_CITES.test(info)) { code.push(info); label = ""; }  // not a language: the whole line is the first line of code
+      // citations leave the code; any other label is shown beside the language, never copied and never lost
+      if (label) { if (ONLY_CITES.test(label)) block.cites = citesIn(label); else block.note = label; }
       for (i++; i < lines.length; i++) {
         const tail = closesFence(lines[i], ticks);
-        if (tail !== null) { block.closed = true; block.cites = tail; break; }
+        if (tail !== null) { block.closed = true; block.cites += (block.cites && tail ? " " : "") + tail; break; }
         let cut = 0;
         while (cut < indent && (lines[i][cut] === " " || lines[i][cut] === "\t")) cut++;
         code.push(lines[i].slice(cut));
@@ -204,17 +282,7 @@ function parseBlocks(text) {
       blocks.push(block);
       continue;
     }
-    if (!line.trim()) { endPara(); continue; }
-    const last = blocks[blocks.length - 1];
-    if (!para && last && last.type === "code" && last.closed && ONLY_CITES.test(line)) {
-      last.cites += (last.cites ? " " : "") + line.trim();  // a line of citations under a box belongs to the box
-      continue;
-    }
-    const item = ITEM.exec(line), head = item ? null : HEADING.exec(line);
-    if (item) { para = { type: "item", depth: Math.min(3, item[1].length >> 1), marker: item[3] ? item[3] + "." : "\u2022", text: item[4] }; blocks.push(para); }
-    else if (head) { endPara(); blocks.push({ type: "heading", text: head[1] }); }
-    else if (para) para.text += "\n" + line;
-    else { para = { type: "para", text: line }; blocks.push(para); }
+    textLine(line);
   }
   return blocks;
 }
@@ -222,8 +290,8 @@ function parseBlocks(text) {
 // A marker may be removed only where that cannot glue two pieces of a word or URL together: the output
 // filter judged the text WITH the markers, so "htt**ps**://x" must not be shown as "https://x".
 const opensHere = (s, i) => i === 0 || /[\s(]/.test(s[i - 1]);
-const closesHere = (s, i) => i >= s.length || /^(?:\s|[.,;:!?)]+(?:\s|$)| ?\[ ?S\d)/.test(s.slice(i, i + 12));
-const CITE = /^\[ ?(S\d{1,3}(?:, ?S\d{1,3}){0,9}) ?\]/;
+const closesHere = (s, i) => i >= s.length || /^(?:\s|[.,;:!?)]+(?:\s|$)| ?\[ ?[SD]\d)/.test(s.slice(i, i + 12));
+const CITE = /^\[ ?([SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9}) ?\]/;
 
 function parseInline(text, inBold = false) {
   const out = [];
@@ -241,7 +309,7 @@ function parseInline(text, inBold = false) {
       if (end < 0) noCode = true;  // none ahead: do not search again
       else if (end > i + 1 && closesHere(text, end + 1) && !text.slice(i, end).includes("\n")) {
         flush(); out.push({ type: "code", text: text.slice(i + 1, end) }); i = end + 1; continue;
-      } else { plain += text.slice(i, end); i = end; if (text[i] === "`") { plain += "`"; i++; } continue; }
+      } else { plain += "`"; i++; continue; }  // rejected: only this tick is text; what follows is read again, so a citation after a stray tick is found
     } else if (ch === "*" && text[i + 1] === "*" && !inBold && !noBold && opensHere(text, i)) {
       const end = text.indexOf("**", i + 2);
       if (end < 0) noBold = true;
@@ -259,7 +327,11 @@ function parseInline(text, inBold = false) {
 // ---- Drawing the parsed answer: DOM nodes come only from el() and text, never from markup. The model's URLs
 // stay plain text inside the boxes; the only things an answer can make interactive are Copy and (once the
 // sources are known) citations that name a source of this answer.
-const HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/;
+const HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\u{E0000}-\u{E007F}]/u;
+
+// U+FE0F right after a pictographic character only asks for the colour form of an emoji, so it is not hidden;
+// any other one still is. The replacement keeps the pictograph and is linear.
+const hasHidden = (text) => HIDDEN_CHARS.test(text.replace(/(\p{Extended_Pictographic})\uFE0F/gu, "$1"));
 
 function inlineNodes(nodes, cx) {
   const out = [];
@@ -273,16 +345,21 @@ function inlineNodes(nodes, cx) {
 }
 
 function codeBox(b, final, cx) {
-  const label = b.lang || "code", copyText = b.code.replace(/\n+$/, "");  // no final line break: a paste must not run by itself
-  const pre = el("pre", { tabIndex: 0, role: "region", ariaLabel: label + " code" }, el("code", {}, b.code));
+  const label = b.lang || "code", shown = b.code.trimEnd();  // no trailing blank line or spaces: a paste must not run by itself
+  const pre = el("pre", { tabIndex: 0, role: "region", ariaLabel: label + " code" }, el("code", {}, shown));
   const head = el("div", { class: "codehead" }, el("span", {}, label));
-  if (HIDDEN_CHARS.test(b.code)) head.append(el("span", {}, "Contains hidden characters"));  // a copy could differ from what is shown
+  if (b.note) head.append(el("span", {}, b.note));  // an odd label after the language: shown, never copied
+  if (hasHidden(b.code)) head.append(el("span", {}, "Contains hidden characters"));  // a copy could differ from what is shown
   else if (b.closed || final) {
-    const copy = el("button", { type: "button", textContent: "Copy", title: "Copy the code only", ariaLabel: "Copy " + label + " code" });
-    const say = (text) => { copy.textContent = text; setTimeout(() => { copy.textContent = "Copy"; }, 2000); };
+    const copyLabel = "Copy " + label + " code";
+    const copy = el("button", { type: "button", textContent: "Copy", title: "Copy the code only", ariaLabel: copyLabel });
+    const say = (text) => {  // the spoken name follows the text, so a screen reader hears "Copied" too
+      copy.textContent = text; copy.ariaLabel = text;
+      setTimeout(() => { copy.textContent = "Copy"; copy.ariaLabel = copyLabel; }, 2000);
+    };
     copy.onclick = async (e) => {
       e.stopPropagation();
-      try { await navigator.clipboard.writeText(copyText); say("Copied"); }
+      try { await navigator.clipboard.writeText(shown); say("Copied"); }
       catch (_) {  // no clipboard here (for instance a plain http host name): select the code instead
         try { const r = document.createRange(); r.selectNodeContents(pre); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); } catch (__) {}
         say("Press Ctrl+C");
@@ -335,7 +412,7 @@ function longText(text, limit = 240) {
   return box;
 }
 
-function showError(message) { $("error").replaceChildren(message ? longText(message) : ""); }
+function showError(message) { $("error").replaceChildren(message ? longText(message) : ""); resync(); }  // the log's height changed
 
 // One place builds an HTTP error, keeping its status and detail; the two conversation 409s read as sentences.
 function httpError(status, detail) {
@@ -347,12 +424,58 @@ function httpError(status, detail) {
   return err;
 }
 
+/// Following the answer: the page scrolls to new text only while the reader is at the end (within 40 px). Scrolling up
+// stops it and offers "Jump to latest"; a new question or that button starts following again.
+let following = true;
+let lastTop = 0, lastKind = "";  // where the scroller was last, and which one it was: only a move UP by the reader stops the following
+
+// What scrolls: the log once its text is taller than it. In a narrow window (main is one column of automatic
+// height) the log just grows and the WINDOW scrolls, so the end to follow is the log's bottom edge in the window.
+function viewport() {
+  const log = $("log");
+  if (log.scrollHeight > log.clientHeight + 1) {
+    return { kind: "log", top: log.scrollTop, max: log.scrollHeight - log.clientHeight, size: log.clientHeight, go: (y) => { log.scrollTop = y; } };
+  }
+  const end = window.scrollY + log.getBoundingClientRect().bottom - window.innerHeight;
+  return { kind: "window", top: window.scrollY, max: Math.max(0, end), size: window.innerHeight, go: (y) => window.scrollTo(0, y) };
+}
+// Forget where the scroller was: after a layout change the browser moves scrollTop by itself (a taller log clamps
+// it down), and that move is not the reader's.
+function resync() { const v = viewport(); lastKind = v.kind; lastTop = v.top; }
+function onScrolled() {
+  const v = viewport();
+  if (v.kind !== lastKind) lastTop = v.top;  // another element scrolls now (the window was resized)
+  lastKind = v.kind;
+  // a move up that ends exactly at the end is the browser clamping after the log grew, not the reader scrolling up
+  if (v.top < lastTop && v.top < v.max - 1) following = false;
+  else if (v.max - v.top >= 0 && v.max - v.top <= 40) following = true;  // below the log's end (a negative gap) is not "at the end"  // text arriving makes the log longer but never moves scrollTop, so it cannot stop us
+  lastTop = v.top;
+  if (following) showJump(false);
+  else if ($("log").children.length && $("jump").hidden) showJump(true);  // offered at once, not only when the next text arrives (the stream may have ended or paused)
+}
+$("log").onscroll = onScrolled;
+window.addEventListener("scroll", onScrolled);
+window.addEventListener("resize", resync);
+function showJump(on) { $("jump").hidden = !on; resync(); }
+function toEnd() { const v = viewport(); if (v.kind === "log" || v.top < v.max) v.go(v.max); resync(); }  // in the window only forward: a reader below the log stays there
+$("jump").onclick = () => { follow(); toEnd(); $("question").focus({ preventScroll: true }); };  // the button hides itself, so focus moves on with it
+function follow() { following = true; showJump(false); }
+// Bring the newest text into view if the reader is following it; otherwise only offer the way back. An answer
+// taller than the view is followed to its end (scrollIntoView "nearest" does nothing for it, which is exactly when
+// the end is out of sight). With `whole` (the answer is finished) an answer that fits is brought fully into view,
+// and a taller one stays at its end instead of jumping back to its first line.
+function keepInView(node, whole = false) {
+  if (!following) { showJump(true); return; }
+  if (whole && node.offsetHeight <= viewport().size) node.scrollIntoView({ block: "nearest" }); else toEnd();
+}
+
 // Start over: the next question carries no id; a running ask is cancelled and its late result is ignored.
 function resetConversation() {
   epoch++;
   conversationId = null;
   if (inflight) { inflight.abort(); inflight = null; }
-  $("log").replaceChildren();
+  $("log").replaceChildren(); resync();
+  follow(); $("live").textContent = "";
   $("detail").replaceChildren(DETAIL_HINT);
   showError("");
   updateChat();
@@ -373,12 +496,18 @@ async function askContent(question, ids, signal, onText, onNote) {
   return streamAsk("/v1/ask/stream", body, onText, signal);
 }
 
+const rowControls = new Map();  // document id -> { name, pick, del }: the controls now on the page, so focus survives a redraw
 async function refresh() {
   docs = await api("/v1/documents");
-  const box = $("docs"); box.replaceChildren();
+  let held = null;  // which control of which document has the focus now: the redraw destroys it
+  for (const [id, controls] of rowControls) for (const [kind, control] of Object.entries(controls)) if (control === document.activeElement) held = { id, kind };
+  const box = $("docs"); box.replaceChildren(); rowControls.clear();
   for (const d of docs) {
+    const nameButton = el("button", { type: "button", class: "docname", textContent: d.name, ariaPressed: String(selected === d.id) });
+    const controls = { name: nameButton }; rowControls.set(d.id, controls);
+    nameButton.onclick = (e) => { e.stopPropagation(); select(d.id).then(() => { const c = rowControls.get(d.id); if (c) c.name.focus({ preventScroll: true }); }); };  // the redraw replaced the button
     const node = el("div", { class: "doc" + (selected === d.id ? " sel" : "") },
-      el("div", {}, d.name),
+      nameButton,
       el("small", { class: "state-" + d.state }, d.state === "processing" && d.stage ? "processing: " + d.stage : d.state === "failed" && d.stage ? "failed while " + d.stage : d.state),
       el("small", {}, d.state === "ready" ? ` · ${d.chunks} chunks · ${d.chunker}` + (d.flagged_chunks ? ` · ${d.flagged_chunks} flagged` : "") : ""),
       d.error ? el("small", {}, " · ", longText(d.error, 120)) : el("small"));
@@ -386,7 +515,7 @@ async function refresh() {
     if (d.state === "ready") {
       const pick = el("input", { type: "checkbox", checked: checked.has(d.id), title: "Include in questions over checked documents" });
       pick.onclick = (e) => { e.stopPropagation(); if (pick.checked) checked.add(d.id); else checked.delete(d.id); if ($("scope").value === "checked") resetConversation(); updateChat(); };
-      node.prepend(pick);
+      node.prepend(pick); controls.pick = pick;
     }
     const del = el("button", { textContent: "Delete", title: "Delete this document" });
     del.onclick = async (e) => {
@@ -396,9 +525,12 @@ async function refresh() {
       if (touches) resetConversation();
       if (selected === d.id) selected = null; checked.delete(d.id); refresh().then(updateChat);
     };
+    controls.del = del;
     node.append(el("div", {}, del));
     box.append(node);
   }
+  const back = held && rowControls.has(held.id) ? rowControls.get(held.id)[held.kind] : null;
+  if (back) back.focus({ preventScroll: true });  // a keyboard user stays on the control they were on, and the window does not move
   if (docs.some((d) => d.state === "queued" || d.state === "processing")) schedulePoll();
 }
 
@@ -410,7 +542,7 @@ function schedulePoll() {
 
 // Under "this document" another document is another conversation, so the page starts afresh; under the other
 // scopes a click only highlights a row and the conversation goes on.
-function select(id) { if ($("scope").value === "one" && id !== selected) resetConversation(); selected = id; refresh().then(updateChat); }
+function select(id) { if ($("scope").value === "one" && id !== selected) resetConversation(); selected = id; return refresh().then(updateChat); }
 
 function scopeLabel() {
   const scope = $("scope").value, d = docs.find((x) => x.id === selected);
@@ -431,7 +563,7 @@ function updateChat() {
   const scope = $("scope").value, ids = targets();
   const can = ready && (ids === null || ids.length > 0);
   $("title").textContent = scope === "all" ? "All my documents" : scope === "checked" ? `Checked documents (${checked.size})` : d ? d.name : "Select or upload a document";
-  $("question").disabled = !can; $("send").disabled = !can;
+  $("question").disabled = !can; $("send").disabled = !can || inflight !== null;  // Ask stays off while an answer streams
   $("config").disabled = $("mode").value === "about";  // retrieval settings do not apply to profiles
   $("question").placeholder = !ready ? "Loading the models..." : can ? "Ask a question (Enter sends, Shift+Enter adds a line)" : scope === "checked" ? "Tick at least one ready document" : d && d.state !== "ready" ? "Document is " + d.state + "..." : "Select a document first";
 }
@@ -492,6 +624,7 @@ $("ask").onsubmit = async (e) => {
   const mine = epoch, ctl = new AbortController(); inflight = ctl;
   const asked = el("div", { class: "msg q" }, question, el("br"), el("small", { class: "meta" }, "asked of: " + scopeLabel()));
   $("log").append(asked);
+  follow(); $("live").textContent = ""; asked.scrollIntoView({ block: "nearest" });  // a new question follows its answer again
   $("detail").replaceChildren(DETAIL_WAIT); cardMap = new Map(); lastCite = null;  // the panel must not show the previous answer's sources under this question
   try {
     const about = $("mode").value === "about";  // compare or describe the documents, from their profiles
@@ -505,7 +638,7 @@ $("ask").onsubmit = async (e) => {
       if (about) {
         r = await api("/v1/ask-about", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, doc_ids: ids }), signal: ctl.signal });
       } else {
-        r = await askContent(question, ids, ctl.signal, (text) => { streamed += text; drawAnswer(view, streamed, false, null); msg.scrollIntoView({ block: "nearest" }); },
+        r = await askContent(question, ids, ctl.signal, (text) => { streamed += text; drawAnswer(view, streamed, false, null); keepInView(msg); },
                              (note) => msg.before(el("div", { class: "meta" }, note)));
       }
     } catch (err) {
@@ -514,8 +647,9 @@ $("ask").onsubmit = async (e) => {
       // reason folded behind "more" when it is long.
       showError(err.message);
       msg.prepend(el("span", { class: "tag bad" }, streamed ? "incomplete" : "no answer"), el("br"));
-      msg.append(el("br"), longText(err.message));
-      msg.scrollIntoView(); checkStatus();
+      msg.append(el("br"), el("span", { class: "errtext" }, longText(err.message)));
+      keepInView(msg, true); checkStatus();
+      $("live").textContent = "No answer: the question failed";  // the error text is not a live region
       $("detail").replaceChildren(DETAIL_HINT);
       r = null;
     }
@@ -530,13 +664,19 @@ $("ask").onsubmit = async (e) => {
       if (r.blocked.length) msg.prepend(el("span", { class: "tag bad" }, "withheld: " + r.blocked.join(", ")), el("br"));
       if (r.abstained) msg.prepend(el("span", { class: "tag warn" }, "abstained"), el("br"));
       msg.onclick = () => showAnswer(msg, r);
-      msg.click(); msg.scrollIntoView();
+      if (r.kind !== "clarify") {  // a real button, so the sources open from the keyboard too
+        const show = el("button", { type: "button", class: "showsrc", textContent: "Show sources" });
+        show.onclick = (e) => { e.stopPropagation(); showAnswer(msg, r, show); $("detail").focus(); };  // "Back to answer" returns to this button
+        msg.append(show);
+      }
+      msg.click(); keepInView(msg, true);
+      $("live").textContent = "Answer ready";  // announced once; the streamed text itself is not a live region
     }
   } catch (err) {
     if (mine === epoch) showError(err.message);  // a problem while drawing the answer; the question stays in the log
   } finally {
     if (inflight === ctl) inflight = null;
-    if (mine === epoch) { $("send").disabled = false; $("question").focus(); }  // a reset already re-enabled Ask
+    if (mine === epoch) { updateChat(); $("question").focus({ preventScroll: true }); }  // Ask comes back now that nothing is running; a reset already did this
   }
 };
 
@@ -556,9 +696,10 @@ function sourceLabels(r) {
 }
 
 // The labels the shown answer cites, read by the page's own parser so "[ S1 ]" and "[S1, S2]" count. A withheld
-// answer is not shown, so its citations are the server's.
+// answer is not shown, so its citations are the server's; so are those of an "about the documents" answer, whose
+// labels are the profiles' D1, D2 ....
 function citedLabels(r) {
-  if (r.blocked && r.blocked.length) return new Set(r.citations);
+  if (r.profiles || (r.blocked && r.blocked.length)) return new Set(r.citations || []);
   const found = new Set();
   const see = (nodes) => { for (const n of nodes) { if (n.type === "cite") n.labels.forEach((l) => found.add(l)); else if (n.type === "bold") see(n.kids); } };
   for (const b of parseBlocks(r.answer || "")) see(parseInline(b.type === "code" ? b.cites : b.text));
@@ -599,16 +740,32 @@ function citeNodes(n, cx) {
   return out;
 }
 
+// The one <a> on the page. Its address comes only from a checked document id and a whole page number, never from
+// answer, passage or file-name text; anything else gets no link.
+function pdfLink(p) {
+  if (typeof p.doc_id !== "string" || !/^[0-9a-f]{12}$/.test(p.doc_id)) return "";
+  if (!Number.isInteger(p.page_start) || p.page_start < 1) return "";
+  const a = el("a", { class: "pdflink", target: "_blank", rel: "noopener noreferrer" });
+  a.href = `/v1/documents/${p.doc_id}/source#page=${p.page_start}`;
+  a.textContent = `Open PDF at page ${p.page_start}`;
+  return a;
+}
+
+// The way back from a source or profile card to the button that opened it (only when one did).
+function backButton() {
+  const back = el("button", { type: "button", class: "more", textContent: "Back to answer" });
+  back.onclick = (e) => { e.stopPropagation(); if (lastCite) { lastCite.scrollIntoView({ block: "nearest" }); lastCite.focus(); } };
+  return back;
+}
+
 function sourceCard(p, cited) {
+  const link = pdfLink(p), pages = el("div", { class: "meta" });
+  if (link) pages.append(link, `  (${pagesOf(p)})`); else pages.append(pagesOf(p));
   const card = el("div", { class: "passage source" + (cited ? " cited" : ""), tabIndex: -1 },
     el("div", {}, el("strong", {}, p.label), "  ", p.doc_name, cited ? el("span", { class: "tag" }, "cited") : ""),
-    el("div", { class: "meta" }, pagesOf(p)), el("pre", {}, p.text),
+    pages, el("pre", {}, p.text),
     el("details", {}, el("summary", { class: "meta" }, "Details"), el("div", { class: "meta" }, `score ${p.score} · ${p.chunk_id}`)));
-  if (lastCite) {
-    const back = el("button", { type: "button", class: "more", textContent: "Back to answer" });
-    back.onclick = (e) => { e.stopPropagation(); if (lastCite) { lastCite.scrollIntoView({ block: "nearest" }); lastCite.focus(); } };
-    card.append(back);
-  }
+  if (lastCite) card.append(backButton());
   cardMap.set(p.label, card);
   return card;
 }
@@ -625,6 +782,7 @@ function detailAbout(r) {
     if (p.withheld.length) part.append(el("div", { class: "meta" }, "left out as instruction-like: " + p.withheld.join("; ")));
     part.append(el("div", { class: "meta" }, "Contents"), el("pre", {}, p.toc.map((e) => "  ".repeat(e.level - 1) + e.title + " (p. " + e.page + ")").join("\n") || "(none)"));
     part.append(el("div", { class: "meta" }, `Opening excerpt (page ${p.opening_page})`), el("pre", {}, p.opening || "(none)"));
+    if (lastCite) part.append(backButton());
     cardMap.set(p.label, part);
     box.append(part);
   }
@@ -693,6 +851,7 @@ async function checkStatus() {
   }
   $("light").className = "light " + color;
   $("statusText").textContent = label;
+  if ($("statusAnnounce").textContent !== label) $("statusAnnounce").textContent = label;  // announced only when it changes
   $("status").title = lines.join("\n") + "\n(click to check again)";
   statusTimer = setTimeout(checkStatus, color === "green" ? 15000 : 3000);
 }

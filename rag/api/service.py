@@ -193,10 +193,25 @@ class DocumentService:
 
     def get(self, doc_id: str, owner: str) -> Dict[str, Any]:
         """Another owner's document is reported as not found, so its existence does not leak."""
+        if doc_id in self._deleted:  # the folder may survive a delete that Windows refused; the id stays dead
+            raise NotFound(doc_id)
         status = self._status(doc_id)
         if status.get("owner", LOCAL_OWNER) != owner:
             raise NotFound(doc_id)
         return status
+
+    def source_pdf(self, doc_id: str, owner: str) -> bytes:
+        """The uploaded PDF's bytes. The owner check comes first, so another owner's id, an unknown or
+        malformed id and a deleted document all raise the same NotFound. Bytes, not a file handle: an open
+        file blocks deletion on Windows (uploads are limited to 50 MB)."""
+        try:
+            self.get(doc_id, owner)
+            return (self._dir(doc_id) / "source.pdf").read_bytes()
+        except (NotFound, FileNotFoundError):  # no such owner, folder, status.json or source.pdf
+            raise NotFound(doc_id)
+        except (OSError, ValueError):  # unreadable or damaged: the caller still sees the same 404, the log says why
+            logger.exception("could not read the source PDF of %s", doc_id)
+            raise NotFound(doc_id)
 
     @classmethod
     def list_in(cls, root: Path, owner: str) -> List[Dict[str, Any]]:

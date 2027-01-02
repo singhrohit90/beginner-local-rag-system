@@ -965,3 +965,79 @@ def test_repeated_document_ids_are_one_single_document_conversation(tmp_path):
 
     follow = client.post(f"/v1/documents/{doc_id}/ask", json={"question": "and on failure?", "conversation_id": cid})
     assert follow.status_code == 200 and follow.json()["conversation_id"] == cid and follow.json()["turn"] == 2
+
+
+def test_the_owner_gets_the_source_pdf_with_safe_headers(two_users):
+    client, service, who = two_users
+    pdf = make_pdf(REPLICATION)
+    doc_id = upload(client, pdf).json()["id"]
+    response = client.get(f"/v1/documents/{doc_id}/source")
+    assert response.status_code == 200 and response.content == pdf
+    assert response.headers["content-type"] == "application/pdf"
+    assert response.headers["content-disposition"] == 'inline; filename="document.pdf"'
+    assert response.headers["x-content-type-options"] == "nosniff"
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["cross-origin-resource-policy"] == "same-origin"
+
+
+def test_a_foreign_unknown_malformed_and_deleted_source_get_the_identical_404(two_users):
+    client, service, who = two_users
+    alice_doc = upload(client, make_pdf(REPLICATION)).json()["id"]
+    gone = upload(client, make_pdf(COMPACTION), name="gone.pdf").json()["id"]
+    assert client.delete(f"/v1/documents/{gone}").status_code == 204
+    who["name"] = "bob"
+    seen = set()
+    for doc_id in (alice_doc, "0" * 12, "not-an-id", "A" * 12, gone):
+        response = client.get(f"/v1/documents/{doc_id}/source")
+        assert response.status_code == 404, doc_id
+        seen.add((response.content, response.headers["content-type"]))
+    who["name"] = "alice"
+    response = client.get(f"/v1/documents/{gone}/source")
+    assert response.status_code == 404
+    seen.add((response.content, response.headers["content-type"]))
+    assert len(seen) == 1 and json.loads(next(iter(seen))[0]) == {"detail": "no such document"}
+
+
+def test_the_source_owner_is_not_taken_from_a_header_or_query(two_users):
+    client, service, who = two_users
+    alice_doc = upload(client, make_pdf(REPLICATION)).json()["id"]
+    who["name"] = "bob"
+    response = client.get(f"/v1/documents/{alice_doc}/source?owner=alice", headers={"X-Owner": "alice"})
+    assert response.status_code == 404
+
+
+def test_a_tombstoned_document_has_no_source_even_if_its_folder_survived(tmp_path):
+    client, service = make_client(tmp_path)
+    doc_id = upload(client, make_pdf(REPLICATION)).json()["id"]
+    service._deleted.add(doc_id)  # what delete() leaves when Windows refused to remove the folder
+    assert (tmp_path / "uploads" / doc_id / "source.pdf").is_file()
+    response = client.get(f"/v1/documents/{doc_id}/source")
+    assert response.status_code == 404 and response.json() == {"detail": "no such document"}
+
+
+def test_a_tombstoned_document_is_not_listed_fetched_or_asked_either(tmp_path):  # C7
+    client, service = make_client(tmp_path)
+    doc_id = upload(client, make_pdf(REPLICATION)).json()["id"]
+    service._deleted.add(doc_id)  # the folder survived a delete that Windows refused
+    assert (tmp_path / "uploads" / doc_id).is_dir()
+    assert client.get("/v1/documents").json() == []
+    assert client.get(f"/v1/documents/{doc_id}").status_code == 404
+    assert client.post(f"/v1/documents/{doc_id}/ask", json={"question": "replication"}).status_code == 404
+    assert client.post("/v1/ask", json={"question": "replication", "doc_ids": [doc_id]}).status_code == 404
+
+
+def test_a_folder_without_status_is_a_404_and_an_unreadable_pdf_is_logged(tmp_path, caplog):
+    client, service = make_client(tmp_path)
+    doc_id = upload(client, make_pdf(REPLICATION)).json()["id"]
+    folder = tmp_path / "uploads" / doc_id
+    (folder / "status.json").unlink()
+    response = client.get(f"/v1/documents/{doc_id}/source")
+    assert response.status_code == 404 and response.json() == {"detail": "no such document"}
+
+    other = upload(client, make_pdf(COMPACTION), name="two.pdf").json()["id"]
+    (tmp_path / "uploads" / other / "source.pdf").unlink()
+    (tmp_path / "uploads" / other / "source.pdf").mkdir()  # reading a directory raises an OSError that is not "not found"
+    with caplog.at_level("ERROR", logger="rag.api"):
+        response = client.get(f"/v1/documents/{other}/source")
+    assert response.status_code == 404 and response.json() == {"detail": "no such document"}
+    assert any(other in r.getMessage() for r in caplog.records)

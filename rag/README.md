@@ -236,6 +236,7 @@ documents never mix. A question can go to one document, several, or all of the c
 Port 8000 is often taken on this machine by another service, so pick any free port. Models come
 from `.env` (`RAG_LLM`, `RAG_EMBEDDER`); if the model server is down, asking returns a 502 with
 the reason. The API is `POST /v1/documents`, `GET /v1/documents`, `GET /v1/documents/{id}`,
+`GET /v1/documents/{id}/source` (the uploaded PDF as bytes, owner-checked, same 404 for every miss),
 `POST /v1/documents/{id}/ask`, `POST /v1/ask` and `DELETE /v1/documents/{id}`; its docs are at `/docs`.
 Every document belongs to an owner and another owner's document is always a 404. Uploading the same
 file again returns the existing document (`duplicate: true`), and a processing document shows its stage
