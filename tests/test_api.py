@@ -1015,6 +1015,17 @@ def test_a_tombstoned_document_has_no_source_even_if_its_folder_survived(tmp_pat
     assert response.status_code == 404 and response.json() == {"detail": "no such document"}
 
 
+def test_a_tombstoned_document_is_not_listed_fetched_or_asked_either(tmp_path):  # C7
+    client, service = make_client(tmp_path)
+    doc_id = upload(client, make_pdf(REPLICATION)).json()["id"]
+    service._deleted.add(doc_id)  # the folder survived a delete that Windows refused
+    assert (tmp_path / "uploads" / doc_id).is_dir()
+    assert client.get("/v1/documents").json() == []
+    assert client.get(f"/v1/documents/{doc_id}").status_code == 404
+    assert client.post(f"/v1/documents/{doc_id}/ask", json={"question": "replication"}).status_code == 404
+    assert client.post("/v1/ask", json={"question": "replication", "doc_ids": [doc_id]}).status_code == 404
+
+
 def test_a_folder_without_status_is_a_404_and_an_unreadable_pdf_is_logged(tmp_path, caplog):
     client, service = make_client(tmp_path)
     doc_id = upload(client, make_pdf(REPLICATION)).json()["id"]
