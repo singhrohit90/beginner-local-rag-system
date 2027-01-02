@@ -22,7 +22,8 @@ class FakeElement {
     this.id = ""; this.children = []; this.parentNode = null; this.className = "";
     this.value = ""; this.disabled = false; this.hidden = false; this.checked = false;
     this.type = ""; this.title = ""; this.placeholder = ""; this.files = [];
-    this.onclick = null; this.onsubmit = null; this.onchange = null; this.onkeydown = null;
+    this.onclick = null; this.onsubmit = null; this.onchange = null; this.onkeydown = null; this.onscroll = null;
+    this._sh = 0; this._ch = 0; this._top = 0; this.offsetHeight = 0; this.rect = null;
     const self = this;
     this.classList = {
       add(name) { if (!self.classList.contains(name)) self.className = (self.className + " " + name).trim(); },
@@ -53,6 +54,16 @@ class FakeElement {
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; }
   click() { if (this.onclick) return this.onclick({ stopPropagation() {}, preventDefault() {} }); }
   scrollIntoView() { scrolls.push(this); }
+  // Scrolling as a browser does it: scrollTop can never leave 0 .. scrollHeight - clientHeight, and when a layout
+  // change shrinks that range the position is clamped and a scroll event follows (a moment later, not inside the change).
+  get scrollHeight() { return this._sh; }
+  set scrollHeight(v) { this._sh = v; this.reclamp(); }
+  get clientHeight() { return this._ch; }
+  set clientHeight(v) { this._ch = v; this.reclamp(); }
+  get scrollTop() { return this._top; }
+  set scrollTop(v) { this._top = Math.max(0, Math.min(v, Math.max(0, this._sh - this._ch))); }
+  reclamp() { const before = this._top; this.scrollTop = before; if (this._top !== before) setImmediate(() => { if (this.onscroll) this.onscroll(); }); }
+  getBoundingClientRect() { return this.rect ? this.rect() : { top: 0, bottom: 0, height: 0 }; }
   focus() { focused.el = this; }
   requestSubmit() { if (this.onsubmit) return this.onsubmit({ preventDefault() {} }); }
   get textContent() { return textOf(this); }
@@ -172,15 +183,19 @@ async function boot(script) {
   const state = { calls: [], replies: [], aboutReplies: [], held: null, clipboard: [], docs: [docRecord("d1", "a.pdf"), docRecord("d2", "b.pdf")] };
   const document = makeDocument();
   // The page's timers never fire, so polling and status checks cannot race a scenario.
+  const win = { scrollY: 0, innerHeight: 800, docHeight: 0, listeners: {},  // a window whose scrollTo clamps to the document, as a browser's does
+                addEventListener(name, fn) { (this.listeners[name] = this.listeners[name] || []).push(fn); },
+                fire(name) { for (const fn of this.listeners[name] || []) fn(); },
+                scrollTo(_x, y) { this.scrollY = Math.max(0, Math.min(y, Math.max(0, this.docHeight - this.innerHeight))); } };
   const globals = {
-    document, fetch: makeFetch(state), setTimeout: () => 0, clearTimeout: () => {},
+    window: win, document, fetch: makeFetch(state), setTimeout: () => 0, clearTimeout: () => {},
     Response, TextDecoder, TextEncoder, AbortController, ReadableStream, FormData: FakeFormData, console,
     navigator: { clipboard: { writeText: async (text) => { state.clipboard.push(text); } } },  // the Copy button's target
   };
   const ctx = vm.createContext(globals);
   vm.runInContext(script, ctx);
   await waitFor(() => vm.runInContext("ready && docs.length === 2", ctx), "page ready");
-  return { ctx, state, $: (id) => document.getElementById(id) };
+  return { ctx, state, win, $: (id) => document.getElementById(id) };
 }
 
 async function ask(page, question) {
@@ -485,6 +500,7 @@ const SCENARIOS = {
   // and shows "Jump to latest"; a new question, or the button, follows again. The final never pulls a reader back.
   async scroll_follow(page) {
     const log = page.$("log"), jump = page.$("jump");
+    const atEnd = () => log.scrollTop === log.scrollHeight - log.clientHeight;  // the fake clamps scrollTop as a browser does
     const at = (top) => { log.scrollHeight = 1000; log.clientHeight = 300; log.scrollTop = top; if (log.onscroll) log.onscroll(); };
     const out = { hasHandler: typeof log.onscroll === "function" };
     page.state.replies.push({ hold: true });
@@ -494,19 +510,19 @@ const SCENARIOS = {
     scrolls.length = 0;
     for (const ch of "ab") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
     // the log itself is set to its end: scrollIntoView("nearest") does nothing for an answer taller than the log
-    out.atEnd = { atBottom: log.scrollTop === log.scrollHeight, jumpHidden: jump.hidden };
+    out.atEnd = { atBottom: atEnd(), jumpHidden: jump.hidden };
     at(100);  // the reader scrolls up
     scrolls.length = 0;
     for (const ch of "cd") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
     out.scrolledUp = { scrollTop: log.scrollTop, scrolls: scrolls.length, jumpHidden: jump.hidden, text: textOf(answerMsg(page)) };
     // the log grows with no scroll event (as in a browser), then text arrives again: still following if it was
-    log.scrollTop = 1000; if (log.onscroll) log.onscroll();  // the reader is back at the end
+    log.scrollTop = 700; if (log.onscroll) log.onscroll();  // the reader is back at the end
     log.scrollHeight = 1800;  // a long code box arrived, so the log is far longer than one screen
     page.state.held.enqueue(tokenFrame("e")); await settle();
-    out.afterGrowth = { atBottom: log.scrollTop === log.scrollHeight };
+    out.afterGrowth = { atBottom: atEnd() };
     at(100);
     jump.click();
-    out.afterJump = { scrolled: log.scrollTop === log.scrollHeight, jumpHidden: jump.hidden };
+    out.afterJump = { scrolled: atEnd(), jumpHidden: jump.hidden };
     at(100);  // up again, then the answer completes
     scrolls.length = 0;
     page.state.held.enqueue(frame(finalEvent(A_ID, { answer: "abcd [S1]", passages: [{ label: "S1", doc_id: "0123456789ab", doc_name: "a.pdf", text: "P", page_start: 1, page_end: 1, score: 1, chunk_id: "c" }] })));
@@ -521,10 +537,100 @@ const SCENARIOS = {
     jump.hidden = true;
     scrolls.length = 0;
     page.state.held.enqueue(tokenFrame("x")); await settle();
-    out.newQuestion = { atBottom: log.scrollTop === log.scrollHeight, jumpHidden: jump.hidden };
+    out.newQuestion = { atBottom: atEnd(), jumpHidden: jump.hidden };
     page.state.held.enqueue(frame(finalEvent(A_ID, { turn: 2 })));
     page.state.held.close();
     await second;
+    return out;
+  },
+
+  // Scrolling back to the end must resume the following even when the layout changes under the reader: hiding the
+  // jump button or removing an error makes the log taller, so the browser clamps scrollTop DOWN by that much, which a
+  // naive "scrollTop went down, so the reader scrolled up" rule misreads. The layout is modelled as the worst case.
+  async scroll_resume(page) {
+    const log = page.$("log"), jump = page.$("jump"), err = page.$("error"), out = {};
+    let jumpHidden = true, errorShown = false;
+    const layout = () => { log.clientHeight = 300 - (jumpHidden ? 0 : 37) - (errorShown ? 40 : 0); };
+    Object.defineProperty(jump, "hidden", { get: () => jumpHidden, set: (v) => { jumpHidden = v; layout(); } });
+    const replace = err.replaceChildren.bind(err);
+    err.replaceChildren = (...kids) => { replace(...kids); errorShown = kids.length > 0 && kids[0] !== ""; layout(); };
+    log.scrollHeight = 1000; layout();
+    const following = () => vm.runInContext("following", page.ctx);
+    const atEnd = () => log.scrollTop === log.scrollHeight - log.clientHeight;
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "first");
+    await waitFor(() => page.state.held, "stream held");
+    log.scrollTop = 700; log.onscroll();
+    page.state.held.enqueue(tokenFrame("a")); await settle();
+    log.scrollTop = 100; log.onscroll();  // the reader scrolls up
+    page.state.held.enqueue(tokenFrame("b")); await settle();
+    out.scrolledUp = { following: following(), jumpHidden };
+    log.scrollTop = log.scrollHeight;  // and down to the very end, with the button still showing
+    log.onscroll(); await settle();
+    out.backAtEnd = { following: following(), jumpHidden, atEnd: atEnd() };
+    page.state.held.enqueue(tokenFrame("c")); await settle();
+    out.afterToken = { following: following(), jumpHidden, atEnd: atEnd() };
+    vm.runInContext('showError("boom")', page.ctx);  // a tall error appears under the log ...
+    log.scrollTop = log.scrollHeight; log.onscroll();
+    vm.runInContext('showError("")', page.ctx);  // ... and goes away: the log grows and the position is clamped
+    await settle();
+    out.afterErrorRemoved = { following: following(), jumpHidden, atEnd: atEnd() };
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer: "abc" })));
+    page.state.held.close();
+    await asking;
+    return out;
+  },
+
+  // In a narrow window (main is one column of automatic height) the log grows with its text and the WINDOW scrolls:
+  // the page must follow the log's end in the window and offer "Jump to latest" when the reader scrolls up there.
+  async scroll_window(page) {
+    const log = page.$("log"), jump = page.$("jump"), win = page.win, out = {};
+    win.innerHeight = 800; win.docHeight = 2600;
+    log.scrollHeight = 2000; log.clientHeight = 2000;  // nothing inside the log scrolls
+    log.rect = () => ({ top: -win.scrollY, bottom: log.scrollHeight - win.scrollY, height: log.scrollHeight });
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "first");
+    await waitFor(() => page.state.held, "stream held");
+    page.state.held.enqueue(tokenFrame("a")); await settle();
+    out.following = { scrollY: win.scrollY, jumpHidden: jump.hidden };  // the log's end is at 2000; the window shows 800
+    win.scrollY = 400; win.fire("scroll");  // the reader scrolls up
+    win.docHeight = 3000; log.scrollHeight = 2400; log.clientHeight = 2400;
+    page.state.held.enqueue(tokenFrame("b")); await settle();
+    out.scrolledUp = { scrollY: win.scrollY, jumpHidden: jump.hidden };
+    jump.click();
+    out.afterJump = { scrollY: win.scrollY, jumpHidden: jump.hidden, focusIsQuestion: focused.el === page.$("question") };
+    win.docHeight = 3400; log.scrollHeight = 2800; log.clientHeight = 2800;
+    page.state.held.enqueue(tokenFrame("c")); await settle();
+    out.resumed = { scrollY: win.scrollY, jumpHidden: jump.hidden };
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer: "abc" })));
+    page.state.held.close();
+    await asking;
+    return out;
+  },
+
+  // When an answer ends, a reader who was following stays at the end of a tall answer (no jump back to its first
+  // line); an answer that fits in the log is brought fully into view.
+  async scroll_final(page) {
+    const log = page.$("log"), jump = page.$("jump"), out = {};
+    log.scrollHeight = 1000; log.clientHeight = 300;
+    const run = async (height, finish) => {
+      page.state.replies.push({ hold: true }); page.state.held = null;
+      const asking = ask(page, "q");
+      await waitFor(() => page.state.held, "stream held");
+      log.scrollTop = 700; log.onscroll();
+      for (const ch of "ab") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+      answerMsg(page).offsetHeight = height;
+      scrolls.length = 0;
+      finish(page.state.held);
+      await asking;
+      return { atEnd: log.scrollTop === log.scrollHeight - log.clientHeight, scrolls: scrolls.length, jumpHidden: jump.hidden };
+    };
+    const final = (held) => { held.enqueue(frame(finalEvent(A_ID, { answer: "ab" }))); held.close(); };
+    const failure = (held) => { held.enqueue(new TextEncoder().encode("event: error\ndata: " + JSON.stringify({ detail: "boom" }) + "\n\n")); held.close(); };
+    out.tall = await run(900, final);
+    out.short = await run(100, final);
+    out.tallFailed = await run(900, failure);
+    out.shortFailed = await run(100, failure);
     return out;
   },
 

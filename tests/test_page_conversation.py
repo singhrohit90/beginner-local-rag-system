@@ -333,6 +333,37 @@ def test_the_log_follows_the_stream_only_while_the_reader_is_at_its_end(tmp_path
     assert obs["newQuestion"] == {"atBottom": True, "jumpHidden": True}  # a new question follows again
 
 
+def test_scrolling_back_to_the_end_resumes_following_when_the_layout_shifts(tmp_path):  # B2
+    obs = run_harness(tmp_path, "scroll_resume")
+    assert obs["scrolledUp"] == {"following": False, "jumpHidden": False}
+    # reaching the end hides the button, the log grows 37 px and scrollTop is clamped down: still the reader at the end
+    assert obs["backAtEnd"] == {"following": True, "jumpHidden": True, "atEnd": True}
+    assert obs["afterToken"] == {"following": True, "jumpHidden": True, "atEnd": True}
+    assert obs["afterErrorRemoved"]["following"] is True and obs["afterErrorRemoved"]["jumpHidden"] is True
+
+
+def test_the_jump_button_overlays_the_log_so_showing_it_never_resizes_the_log(tmp_path):  # B2
+    css = style_text(tmp_path)
+    assert re.search(r"#jump\s*\{[^}]*position:\s*(absolute|fixed)", css)
+    assert re.search(r'<div id="logwrap">\s*<div id="log"></div>\s*<button[^>]*id="jump"', page_text(tmp_path))
+
+
+def test_a_narrow_window_is_followed_by_scrolling_the_window(tmp_path):  # B1, B9
+    obs = run_harness(tmp_path, "scroll_window")
+    assert obs["following"] == {"scrollY": 1200, "jumpHidden": True}  # the log's end (2000) at the window's foot (800)
+    assert obs["scrolledUp"] == {"scrollY": 400, "jumpHidden": False}  # stays where the reader is; the way back is offered
+    assert obs["afterJump"] == {"scrollY": 1600, "jumpHidden": True, "focusIsQuestion": True}  # the button hid itself: focus moves on
+    assert obs["resumed"] == {"scrollY": 2000, "jumpHidden": True}
+
+
+def test_a_finished_answer_leaves_a_following_reader_at_the_end(tmp_path):  # B3
+    obs = run_harness(tmp_path, "scroll_final")
+    for key in ("tall", "tallFailed"):
+        assert obs[key] == {"atEnd": True, "scrolls": 0, "jumpHidden": True}, key  # no jump back to the first line
+    for key in ("short", "shortFailed"):
+        assert obs[key] == {"atEnd": True, "scrolls": 1, "jumpHidden": True}, key  # it fits: brought fully into view
+
+
 def test_an_answer_is_announced_once_and_sources_and_documents_work_by_keyboard(tmp_path):
     obs = run_harness(tmp_path, "keyboard_access")
     assert obs["whileStreaming"] == "" and obs["afterFinal"] == obs["afterSecond"] == "Answer ready"

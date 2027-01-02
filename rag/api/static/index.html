@@ -27,7 +27,8 @@
   .state-ready { color: var(--good); } .state-failed { color: var(--bad); }
   .state-queued, .state-processing { color: var(--warn); }
   #chat { display: flex; flex-direction: column; }
-  #log { flex: 1; overflow: auto; }
+  #logwrap { position: relative; flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  #log { flex: 1; min-height: 0; overflow: auto; }
   .msg { margin: 0 0 10px; padding: 8px 10px; border-radius: 6px; white-space: pre-wrap; }
   .q { background: var(--bg); } .a { border: 1px solid var(--line); cursor: pointer; white-space: normal; }
   .a .errtext { white-space: pre-wrap; }  /* an error keeps its line breaks although .a collapses them */
@@ -49,7 +50,7 @@
   .codebox pre:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible, textarea:focus-visible,
   select:focus-visible, input:focus-visible, #status:focus-visible, #detail:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
   .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
-  #jump { align-self: center; margin-top: 6px; }
+  #jump { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); box-shadow: 0 1px 6px rgba(0, 0, 0, .3); }  /* over the log, so showing or hiding it never resizes the log */
   #jump[hidden] { display: none; }
   button.docname { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; font: inherit; color: inherit; }
   button.showsrc { display: block; margin-top: 6px; padding: 0 8px; font-size: 12px; }
@@ -85,7 +86,10 @@
   table { border-collapse: collapse; width: 100%; font-size: 12px; } td, th { text-align: left; padding: 2px 6px; border-bottom: 1px solid var(--line); }
   #upload { display: grid; gap: 6px; margin-bottom: 12px; }
   #error { color: var(--bad); margin-top: 6px; }
-  @media (max-width: 900px) { main { grid-template-columns: 1fr; height: auto; } section { max-height: none; } }
+  @media (max-width: 900px) {
+    main { grid-template-columns: 1fr; height: auto; } section { max-height: none; }
+    #jump { position: fixed; bottom: 12px; }  /* the window scrolls here, not the log: stay in view */
+  }
 </style>
 </head>
 <body>
@@ -114,8 +118,10 @@
         <span id="light" class="light"></span><small id="statusText" class="meta">checking</small>
       </span>
     </div>
-    <div id="log"></div>
-    <button type="button" id="jump" hidden>Jump to latest</button>
+    <div id="logwrap">
+      <div id="log"></div>
+      <button type="button" id="jump" hidden>Jump to latest</button>
+    </div>
     <div id="live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     <div id="error"></div>
     <form class="ask" id="ask">
@@ -385,7 +391,7 @@ function longText(text, limit = 240) {
   return box;
 }
 
-function showError(message) { $("error").replaceChildren(message ? longText(message) : ""); }
+function showError(message) { $("error").replaceChildren(message ? longText(message) : ""); resync(); }  // the log's height changed
 
 // One place builds an HTTP error, keeping its status and detail; the two conversation 409s read as sentences.
 function httpError(status, detail) {
@@ -397,27 +403,48 @@ function httpError(status, detail) {
   return err;
 }
 
-// Following the answer: the log scrolls to new text only while the reader is at its end (within 40 px). Scrolling up
+/// Following the answer: the page scrolls to new text only while the reader is at the end (within 40 px). Scrolling up
 // stops it and offers "Jump to latest"; a new question or that button starts following again.
 let following = true;
-let lastTop = 0;  // where the log was scrolled last: only a move UP (by the reader) stops the following
-const nearEnd = () => { const log = $("log"); return log.scrollHeight - log.scrollTop - log.clientHeight <= 40; };
-$("log").onscroll = () => {
-  const top = $("log").scrollTop;
-  if (top < lastTop) following = false;  // the reader scrolled up
-  else if (nearEnd()) following = true;  // text arriving makes the log longer but never moves scrollTop, so it cannot stop us
-  lastTop = top;
-  if (following) $("jump").hidden = true;
-};
-function toEnd() { const log = $("log"); log.scrollTop = log.scrollHeight; lastTop = log.scrollTop; }
-$("jump").onclick = () => { follow(); toEnd(); };
-function follow() { following = true; $("jump").hidden = true; }
-// Bring the newest text into view if the reader is following it; otherwise only offer the way back. While
-// an answer streams, scroll the log to its end: scrollIntoView({block: "nearest"}) does nothing for an answer
-// taller than the log, which is exactly when the end is out of sight.
-function keepInView(node, block = "nearest") {
-  if (!following) { $("jump").hidden = false; return; }
-  if (block === "nearest") toEnd(); else node.scrollIntoView({ block });
+let lastTop = 0, lastKind = "";  // where the scroller was last, and which one it was: only a move UP by the reader stops the following
+
+// What scrolls: the log once its text is taller than it. In a narrow window (main is one column of automatic
+// height) the log just grows and the WINDOW scrolls, so the end to follow is the log's bottom edge in the window.
+function viewport() {
+  const log = $("log");
+  if (log.scrollHeight > log.clientHeight + 1) {
+    return { kind: "log", top: log.scrollTop, max: log.scrollHeight - log.clientHeight, size: log.clientHeight, go: (y) => { log.scrollTop = y; } };
+  }
+  const end = window.scrollY + log.getBoundingClientRect().bottom - window.innerHeight;
+  return { kind: "window", top: window.scrollY, max: Math.max(0, end), size: window.innerHeight, go: (y) => window.scrollTo(0, y) };
+}
+// Forget where the scroller was: after a layout change the browser moves scrollTop by itself (a taller log clamps
+// it down), and that move is not the reader's.
+function resync() { const v = viewport(); lastKind = v.kind; lastTop = v.top; }
+function onScrolled() {
+  const v = viewport();
+  if (v.kind !== lastKind) lastTop = v.top;  // another element scrolls now (the window was resized)
+  lastKind = v.kind;
+  // a move up that ends exactly at the end is the browser clamping after the log grew, not the reader scrolling up
+  if (v.top < lastTop && v.top < v.max - 1) following = false;
+  else if (v.max - v.top <= 40) following = true;  // text arriving makes the log longer but never moves scrollTop, so it cannot stop us
+  lastTop = v.top;
+  if (following) showJump(false);
+}
+$("log").onscroll = onScrolled;
+window.addEventListener("scroll", onScrolled);
+window.addEventListener("resize", resync);
+function showJump(on) { $("jump").hidden = !on; resync(); }
+function toEnd() { const v = viewport(); v.go(v.max); resync(); }
+$("jump").onclick = () => { follow(); toEnd(); $("question").focus(); };  // the button hides itself, so focus moves on with it
+function follow() { following = true; showJump(false); }
+// Bring the newest text into view if the reader is following it; otherwise only offer the way back. An answer
+// taller than the view is followed to its end (scrollIntoView "nearest" does nothing for it, which is exactly when
+// the end is out of sight). With `whole` (the answer is finished) an answer that fits is brought fully into view,
+// and a taller one stays at its end instead of jumping back to its first line.
+function keepInView(node, whole = false) {
+  if (!following) { showJump(true); return; }
+  if (whole && node.offsetHeight <= viewport().size) node.scrollIntoView({ block: "nearest" }); else toEnd();
 }
 
 // Start over: the next question carries no id; a running ask is cancelled and its late result is ignored.
@@ -425,7 +452,7 @@ function resetConversation() {
   epoch++;
   conversationId = null;
   if (inflight) { inflight.abort(); inflight = null; }
-  $("log").replaceChildren(); lastTop = 0;
+  $("log").replaceChildren(); resync();
   follow(); $("live").textContent = "";
   $("detail").replaceChildren(DETAIL_HINT);
   showError("");
@@ -594,7 +621,7 @@ $("ask").onsubmit = async (e) => {
       showError(err.message);
       msg.prepend(el("span", { class: "tag bad" }, streamed ? "incomplete" : "no answer"), el("br"));
       msg.append(el("br"), el("span", { class: "errtext" }, longText(err.message)));
-      keepInView(msg, "start"); checkStatus();
+      keepInView(msg, true); checkStatus();
       $("detail").replaceChildren(DETAIL_HINT);
       r = null;
     }
@@ -614,7 +641,7 @@ $("ask").onsubmit = async (e) => {
         show.onclick = (e) => { e.stopPropagation(); showAnswer(msg, r); $("detail").focus(); };
         msg.append(show);
       }
-      msg.click(); keepInView(msg, "start");
+      msg.click(); keepInView(msg, true);
       $("live").textContent = "Answer ready";  // announced once; the streamed text itself is not a live region
     }
   } catch (err) {
