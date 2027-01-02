@@ -301,7 +301,8 @@ def test_a_hostile_answer_makes_no_element_link_or_handler(tmp_path):
             assert literal in shown["text"], literal
         assert shown["text"].count("https://evil.test") == 1  # the split URL was not put back together
     assert obs["during"]["buttons"] == []  # while streaming there are no sources, so a citation is not pressable
-    assert sorted(obs["buttons"]) == ["Copy", "[S1]"]  # Copy and the one citation that names a source; [S9] and [S1](...) are text
+    # Copy, the answer's "Show sources" and the one citation that names a source; [S9] and [S1](...) are text
+    assert sorted(obs["buttons"]) == ["Copy", "Show sources", "[S1]"]
     assert obs["error"] == ""
     # the same strings as a file name and as passage text: shown as text in the panel, and nothing made from them
     panel = obs["panel"]
@@ -317,6 +318,36 @@ def test_the_source_card_links_to_the_pdf_only_for_a_checked_id_and_page(tmp_pat
     for link in obs["links"]:
         assert re.fullmatch(r"/v1/documents/[0-9a-f]{12}/source#page=[1-9]\d*", link["href"])
     assert "A" not in obs["log"]["tags"] and obs["violations"] == []
+
+
+def test_the_log_follows_the_stream_only_while_the_reader_is_at_its_end(tmp_path):
+    obs = run_harness(tmp_path, "scroll_follow")
+    assert obs["hasHandler"]
+    assert obs["atEnd"]["scrolls"] > 0 and obs["atEnd"]["jumpHidden"] is True
+    assert obs["scrolledUp"]["scrolls"] == 0 and obs["scrolledUp"]["jumpHidden"] is False  # text still arrives
+    assert obs["scrolledUp"]["text"].endswith("abcd")
+    assert obs["afterJump"] == {"scrolled": True, "jumpHidden": True}
+    assert obs["final"]["scrolls"] == 0  # the finished answer does not pull a reader who scrolled up back down
+    assert obs["newQuestion"]["scrolls"] > 0  # a new question follows again
+
+
+def test_an_answer_is_announced_once_and_sources_and_documents_work_by_keyboard(tmp_path):
+    obs = run_harness(tmp_path, "keyboard_access")
+    assert obs["whileStreaming"] == "" and obs["afterFinal"] == obs["afterSecond"] == "Answer ready"
+    assert obs["liveInsideLog"] == 0  # the streamed text is not a live region
+    assert obs["answerCount"] == 2 and obs["showCounts"] == [1, 1] and obs["types"] == ["button", "button"]
+    assert "PASSAGE-TWO" in obs["panelBefore"] and "PASSAGE-TWO" not in obs["panelAfter"] and "PASSAGE-ONE" in obs["panelAfter"]
+    assert obs["focus"] is True and obs["firstSelected"] is True
+    assert obs["docButtons"] == [[{"tag": "BUTTON", "type": "button", "text": "a.pdf"}], [{"tag": "BUTTON", "type": "button", "text": "b.pdf"}]]
+    assert obs["selectedRow"] == [False, True] and obs["focusIsNameButton"] is True  # a redraw keeps the focus
+
+
+def test_the_page_has_a_polite_live_region_a_hidden_jump_button_and_focus_styles(tmp_path):
+    page = page_text(tmp_path)
+    assert re.search(r'<div id="live"[^>]*aria-live="polite"', page)
+    assert re.search(r'<button[^>]*id="jump"[^>]*hidden[^>]*>Jump to latest</button>', page)
+    for selector in ("a:focus-visible", "summary:focus-visible", "textarea:focus-visible", "select:focus-visible", "#detail:focus-visible"):
+        assert selector in page, selector
 
 
 def test_a_citation_is_a_button_only_for_a_source_of_the_same_answer(tmp_path):

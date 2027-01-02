@@ -47,7 +47,14 @@
   .codehead { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 2px 6px 2px 10px; background: var(--code-head); color: var(--muted); font-size: 12px; }
   .codehead button { padding: 1px 8px; font-size: 12px; background: var(--code-head); color: var(--accent); border-color: var(--code-line); }
   .codebox pre { margin: 0; padding: 8px 10px; overflow-x: auto; white-space: pre; font: 12.5px/1.45 ui-monospace, monospace; color: var(--text); }
-  .codebox pre:focus-visible, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .codebox pre:focus-visible, button:focus-visible, a:focus-visible, summary:focus-visible, textarea:focus-visible,
+  select:focus-visible, input:focus-visible, #status:focus-visible, #detail:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+  #jump { align-self: center; margin-top: 6px; }
+  #jump[hidden] { display: none; }
+  button.docname { display: block; width: 100%; padding: 0; border: 0; background: none; text-align: left; font: inherit; color: inherit; }
+  button.showsrc { display: block; margin-top: 6px; padding: 0 8px; font-size: 12px; }
+  a.pdflink { color: var(--accent); }
   .a .codebox code { background: none; padding: 0; font: inherit; }
   .codefoot { padding: 2px 10px; background: var(--code-head); color: var(--muted); font-size: 12px; }
   .a.sel { border-color: var(--accent); }
@@ -105,6 +112,8 @@
       </span>
     </div>
     <div id="log"></div>
+    <button type="button" id="jump" hidden>Jump to latest</button>
+    <div id="live" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
     <div id="error"></div>
     <form class="ask" id="ask">
       <textarea id="question" rows="3" placeholder="Ask a question (Enter sends, Shift+Enter adds a line)" maxlength="2000" disabled></textarea>
@@ -132,7 +141,7 @@
 
   <section>
     <h2>Sources</h2>
-    <div id="detail" class="meta">Click an answer to see its passages and stage timings.</div>
+    <div id="detail" class="meta" tabindex="-1">Click an answer to see its passages and stage timings.</div>
   </section>
 </main>
 
@@ -347,10 +356,21 @@ function httpError(status, detail) {
   return err;
 }
 
+// Following the answer: the log scrolls to new text only while the reader is at its end (within 40 px). Scrolling up
+// stops it and offers "Jump to latest"; a new question or that button starts following again.
+let following = true;
+const nearEnd = () => { const log = $("log"); return log.scrollHeight - log.scrollTop - log.clientHeight <= 40; };
+$("log").onscroll = () => { following = nearEnd(); if (following) $("jump").hidden = true; };
+$("jump").onclick = () => { follow(); $("log").scrollTop = $("log").scrollHeight; };
+function follow() { following = true; $("jump").hidden = true; }
+// Bring the newest text into view if the reader is following it; otherwise only offer the way back.
+function keepInView(node, block = "nearest") { if (following) node.scrollIntoView({ block }); else $("jump").hidden = false; }
+
 // Start over: the next question carries no id; a running ask is cancelled and its late result is ignored.
 function resetConversation() {
   epoch++;
   conversationId = null;
+  follow(); $("live").textContent = "";
   if (inflight) { inflight.abort(); inflight = null; }
   $("log").replaceChildren();
   $("detail").replaceChildren(DETAIL_HINT);
@@ -373,12 +393,16 @@ async function askContent(question, ids, signal, onText, onNote) {
   return streamAsk("/v1/ask/stream", body, onText, signal);
 }
 
+const nameButtons = new Map();  // document id -> the name button now on the page, so focus survives a redraw
 async function refresh() {
   docs = await api("/v1/documents");
-  const box = $("docs"); box.replaceChildren();
+  const box = $("docs"); box.replaceChildren(); nameButtons.clear();
   for (const d of docs) {
+    const nameButton = el("button", { type: "button", class: "docname", textContent: d.name, ariaPressed: String(selected === d.id) });
+    nameButtons.set(d.id, nameButton);
+    nameButton.onclick = (e) => { e.stopPropagation(); select(d.id).then(() => { const b = nameButtons.get(d.id); if (b) b.focus(); }); };  // the redraw replaced the button
     const node = el("div", { class: "doc" + (selected === d.id ? " sel" : "") },
-      el("div", {}, d.name),
+      nameButton,
       el("small", { class: "state-" + d.state }, d.state === "processing" && d.stage ? "processing: " + d.stage : d.state === "failed" && d.stage ? "failed while " + d.stage : d.state),
       el("small", {}, d.state === "ready" ? ` · ${d.chunks} chunks · ${d.chunker}` + (d.flagged_chunks ? ` · ${d.flagged_chunks} flagged` : "") : ""),
       d.error ? el("small", {}, " · ", longText(d.error, 120)) : el("small"));
@@ -410,7 +434,7 @@ function schedulePoll() {
 
 // Under "this document" another document is another conversation, so the page starts afresh; under the other
 // scopes a click only highlights a row and the conversation goes on.
-function select(id) { if ($("scope").value === "one" && id !== selected) resetConversation(); selected = id; refresh().then(updateChat); }
+function select(id) { if ($("scope").value === "one" && id !== selected) resetConversation(); selected = id; return refresh().then(updateChat); }
 
 function scopeLabel() {
   const scope = $("scope").value, d = docs.find((x) => x.id === selected);
@@ -492,6 +516,7 @@ $("ask").onsubmit = async (e) => {
   const mine = epoch, ctl = new AbortController(); inflight = ctl;
   const asked = el("div", { class: "msg q" }, question, el("br"), el("small", { class: "meta" }, "asked of: " + scopeLabel()));
   $("log").append(asked);
+  follow(); $("live").textContent = ""; asked.scrollIntoView({ block: "nearest" });  // a new question follows its answer again
   $("detail").replaceChildren(DETAIL_WAIT); cardMap = new Map(); lastCite = null;  // the panel must not show the previous answer's sources under this question
   try {
     const about = $("mode").value === "about";  // compare or describe the documents, from their profiles
@@ -505,7 +530,7 @@ $("ask").onsubmit = async (e) => {
       if (about) {
         r = await api("/v1/ask-about", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ question, doc_ids: ids }), signal: ctl.signal });
       } else {
-        r = await askContent(question, ids, ctl.signal, (text) => { streamed += text; drawAnswer(view, streamed, false, null); msg.scrollIntoView({ block: "nearest" }); },
+        r = await askContent(question, ids, ctl.signal, (text) => { streamed += text; drawAnswer(view, streamed, false, null); keepInView(msg); },
                              (note) => msg.before(el("div", { class: "meta" }, note)));
       }
     } catch (err) {
@@ -515,7 +540,7 @@ $("ask").onsubmit = async (e) => {
       showError(err.message);
       msg.prepend(el("span", { class: "tag bad" }, streamed ? "incomplete" : "no answer"), el("br"));
       msg.append(el("br"), longText(err.message));
-      msg.scrollIntoView(); checkStatus();
+      keepInView(msg, "start"); checkStatus();
       $("detail").replaceChildren(DETAIL_HINT);
       r = null;
     }
@@ -530,7 +555,13 @@ $("ask").onsubmit = async (e) => {
       if (r.blocked.length) msg.prepend(el("span", { class: "tag bad" }, "withheld: " + r.blocked.join(", ")), el("br"));
       if (r.abstained) msg.prepend(el("span", { class: "tag warn" }, "abstained"), el("br"));
       msg.onclick = () => showAnswer(msg, r);
-      msg.click(); msg.scrollIntoView();
+      if (r.kind !== "clarify") {  // a real button, so the sources open from the keyboard too
+        const show = el("button", { type: "button", class: "showsrc", textContent: "Show sources" });
+        show.onclick = (e) => { e.stopPropagation(); showAnswer(msg, r); $("detail").focus(); };
+        msg.append(show);
+      }
+      msg.click(); keepInView(msg, "start");
+      $("live").textContent = "Answer ready";  // announced once; the streamed text itself is not a live region
     }
   } catch (err) {
     if (mine === epoch) showError(err.message);  // a problem while drawing the answer; the question stays in the log

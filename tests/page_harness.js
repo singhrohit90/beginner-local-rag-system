@@ -12,6 +12,7 @@ const A_ID = "a".repeat(32), B_ID = "b".repeat(32), C_ID = "c".repeat(32), D_ID 
 const DETAIL_HINT = "Click an answer to see its passages and stage timings.";
 
 const focused = { el: null };  // what focus() was last called on
+const scrolls = [];  // every element scrollIntoView() was called on
 
 function textNode(data) { return { nodeType: 3, data: String(data), parentNode: null }; }
 
@@ -51,7 +52,7 @@ class FakeElement {
   }
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; }
   click() { if (this.onclick) return this.onclick({ stopPropagation() {}, preventDefault() {} }); }
-  scrollIntoView() {}
+  scrollIntoView() { scrolls.push(this); }
   focus() { focused.el = this; }
   requestSubmit() { if (this.onsubmit) return this.onsubmit({ preventDefault() {} }); }
   get textContent() { return textOf(this); }
@@ -409,6 +410,88 @@ const SCENARIOS = {
     return { links: links.map((a) => ({ text: textOf(a), href: a.href, target: a.target, rel: a.rel })),
              cardCount: findAll(panel, hasClass("source")).length, panelText: textOf(panel),
              log: { tags: tagsOf(answerMsg(page)).slice(1) }, violations: violations(answerMsg(page)) };
+  },
+
+  // Following the stream: the log scrolls to new text only while the reader is at its end; scrolling up stops it
+  // and shows "Jump to latest"; a new question, or the button, follows again. The final never pulls a reader back.
+  async scroll_follow(page) {
+    const log = page.$("log"), jump = page.$("jump");
+    const at = (top) => { log.scrollHeight = 1000; log.clientHeight = 300; log.scrollTop = top; if (log.onscroll) log.onscroll(); };
+    const out = { hasHandler: typeof log.onscroll === "function" };
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "first");
+    await waitFor(() => page.state.held, "stream held");
+    at(700);  // at the end (1000 - 300)
+    scrolls.length = 0;
+    for (const ch of "ab") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+    out.atEnd = { scrolls: scrolls.length, jumpHidden: jump.hidden };
+    at(100);  // the reader scrolls up
+    scrolls.length = 0;
+    for (const ch of "cd") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+    out.scrolledUp = { scrolls: scrolls.length, jumpHidden: jump.hidden, text: textOf(answerMsg(page)) };
+    scrolls.length = 0;
+    jump.click();
+    out.afterJump = { scrolled: scrolls.length > 0 || log.scrollTop === log.scrollHeight, jumpHidden: jump.hidden };
+    at(100);  // up again, then the answer completes
+    scrolls.length = 0;
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer: "abcd [S1]", passages: [{ label: "S1", doc_id: "0123456789ab", doc_name: "a.pdf", text: "P", page_start: 1, page_end: 1, score: 1, chunk_id: "c" }] })));
+    page.state.held.close();
+    await asking;
+    out.final = { scrolls: scrolls.length, jumpHidden: jump.hidden };
+    // a new question follows again, even though the log was last scrolled up
+    page.state.replies.push({ hold: true });
+    page.state.held = null;
+    const second = ask(page, "second");
+    await waitFor(() => page.state.held, "second stream held");
+    jump.hidden = true;
+    scrolls.length = 0;
+    page.state.held.enqueue(tokenFrame("x")); await settle();
+    out.newQuestion = { scrolls: scrolls.length, jumpHidden: jump.hidden };
+    page.state.held.enqueue(frame(finalEvent(A_ID, { turn: 2 })));
+    page.state.held.close();
+    await second;
+    return out;
+  },
+
+  // An announcement when the answer is ready (never the streamed text), a "Show sources" button on each answer and
+  // a real button for each document name, so all three work from the keyboard.
+  async keyboard_access(page) {
+    const live = page.$("live"), out = {};
+    const passage = (t) => ({ label: "S1", doc_id: "0123456789ab", doc_name: "a.pdf", text: t, page_start: 2, page_end: 2, score: 1, chunk_id: "c" });
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "first");
+    await waitFor(() => page.state.held, "stream held");
+    for (const ch of "Streamed text [S1]") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+    out.whileStreaming = textOf(live);
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer: "Streamed text [S1]", passages: [passage("PASSAGE-ONE")] })));
+    page.state.held.close();
+    await asking;
+    out.afterFinal = textOf(live);
+    out.liveInsideLog = findAll(page.$("log"), (n) => n === live).length;
+    page.state.replies.push({ final: finalEvent(A_ID, { answer: "Second [S1]", turn: 2, passages: [passage("PASSAGE-TWO")] }) });
+    await ask(page, "second");
+    out.afterSecond = textOf(live);
+    const answers = findAll(page.$("log"), hasClass("a"));
+    const shows = answers.map((a) => findAll(a, (n) => n.tagName === "BUTTON" && textOf(n) === "Show sources"));
+    out.answerCount = answers.length; out.showCounts = shows.map((s) => s.length);
+    out.types = shows.map((s) => s[0] && s[0].type);
+    out.panelBefore = textOf(page.$("detail"));
+    shows[0][0].click();  // the first answer's button, while the second answer's sources are shown
+    out.panelAfter = textOf(page.$("detail"));
+    out.focus = focused.el === page.$("detail") || (focused.el && findAll(page.$("detail"), (n) => n === focused.el).length > 0);
+    out.firstSelected = answers[0].classList.contains("sel");
+    // document names are buttons
+    const rows = page.$("docs").children.filter((n) => n.nodeType !== 3);
+    const nameButtons = rows.map((r) => findAll(r, hasClass("docname")));
+    out.docButtons = nameButtons.map((b) => b.map((x) => ({ tag: x.tagName, type: x.type, text: textOf(x) })));
+    const before = page.$("docs").children[0];
+    nameButtons[1][0].click();
+    await waitFor(() => page.$("docs").children[0] !== before, "list redrawn after the name was pressed");
+    await settle();
+    const after = page.$("docs").children.filter((n) => n.nodeType !== 3);
+    out.selectedRow = after.map((r) => r.classList.contains("sel"));
+    out.focusIsNameButton = Boolean(focused.el) && focused.el.classList.contains("docname") && textOf(focused.el) === "b.pdf";
+    return out;
   },
 
   async follow_up(page) {
