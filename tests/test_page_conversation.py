@@ -375,6 +375,28 @@ def test_an_answer_is_announced_once_and_sources_and_documents_work_by_keyboard(
     assert obs["selectedRow"] == [False, True] and obs["focusIsNameButton"] is True  # a redraw keeps the focus
 
 
+def test_show_sources_opens_cards_with_a_way_back_to_its_button(tmp_path):  # B8
+    obs = run_harness(tmp_path, "keyboard_access")
+    assert obs["backCount"] == 1 and obs["backFocusIsShowButton"] is True
+
+
+def test_a_list_redraw_keeps_the_focus_on_the_document_name(tmp_path):  # B4
+    obs = run_harness(tmp_path, "focus_survives_refresh")
+    assert obs == {"replaced": True, "focusIsNewButton": True, "focusText": "b.pdf", "questionKeepsFocus": True}
+
+
+def test_the_status_light_is_a_real_button(tmp_path):  # B5
+    page = page_text(tmp_path)
+    assert re.search(r'<button type="button" id="status"', page)
+    assert 'id="status" tabindex' not in page and '<span id="status"' not in page
+    assert re.search(r"#status\s*\{[^}]*background:\s*none", style_text(tmp_path))  # it keeps the look of a plain label
+
+
+def test_a_failed_question_is_announced(tmp_path):  # B10
+    obs = run_harness(tmp_path, "other_404")
+    assert obs["liveText"] == "No answer: the question failed"
+
+
 def test_the_page_has_a_polite_live_region_a_hidden_jump_button_and_focus_styles(tmp_path):
     page = page_text(tmp_path)
     assert re.search(r'<div id="live"[^>]*aria-live="polite"', page)

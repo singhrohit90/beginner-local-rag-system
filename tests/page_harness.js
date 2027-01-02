@@ -105,6 +105,7 @@ function makeDocument() {
     createElement(tag) { return new FakeElement(tag); },
     createTextNode(data) { return textNode(data); },
     // only ".a" (the answers in the log) is ever asked for
+    get activeElement() { return focused.el; },
     querySelectorAll(selector) { return selector === ".a" ? findAll(this.getElementById("log"), (n) => n.classList.contains("a")) : []; },
   };
 }
@@ -246,7 +247,7 @@ function observe(page) {
     askBodies: asks.map((c) => c.body),
     askAborted: asks.map((c) => Boolean(c.signal && c.signal.aborted)),
     logText: textOf(page.$("log")), errorText: textOf(page.$("error")), detailText: textOf(page.$("detail")),
-    logTags: tagsOf(page.$("log")).slice(1), sendDisabled: page.$("send").disabled,
+    logTags: tagsOf(page.$("log")).slice(1), sendDisabled: page.$("send").disabled, liveText: textOf(page.$("live")),
   };
 }
 
@@ -661,6 +662,11 @@ const SCENARIOS = {
     out.panelAfter = textOf(page.$("detail"));
     out.focus = focused.el === page.$("detail") || (focused.el && findAll(page.$("detail"), (n) => n === focused.el).length > 0);
     out.firstSelected = answers[0].classList.contains("sel");
+    // the card opened by "Show sources" has a way back to the button that opened it
+    const backs = findAll(page.$("detail"), (n) => n.tagName === "BUTTON" && textOf(n) === "Back to answer");
+    out.backCount = backs.length;
+    if (backs.length) backs[0].onclick({ stopPropagation() {} });
+    out.backFocusIsShowButton = focused.el === shows[0][0];
     // document names are buttons
     const rows = page.$("docs").children.filter((n) => n.nodeType !== 3);
     const nameButtons = rows.map((r) => findAll(r, hasClass("docname")));
@@ -672,6 +678,20 @@ const SCENARIOS = {
     const after = page.$("docs").children.filter((n) => n.nodeType !== 3);
     out.selectedRow = after.map((r) => r.classList.contains("sel"));
     out.focusIsNameButton = Boolean(focused.el) && focused.el.classList.contains("docname") && textOf(focused.el) === "b.pdf";
+    return out;
+  },
+
+  // The list redraws every 2 s while a document is indexing; the name button that has the focus must keep it.
+  async focus_survives_refresh(page) {
+    const nameOf = (id) => { const rows = page.$("docs").children.filter((n) => n.nodeType !== 3); return findAll(rows[id], hasClass("docname"))[0]; };
+    const first = nameOf(1);
+    first.focus();
+    await vm.runInContext("refresh()", page.ctx);
+    const after = nameOf(1);
+    const out = { replaced: after !== first, focusIsNewButton: focused.el === after, focusText: focused.el ? textOf(focused.el) : null };
+    page.$("question").focus();  // focus elsewhere must not be pulled back to a document name
+    await vm.runInContext("refresh()", page.ctx);
+    out.questionKeepsFocus = focused.el === page.$("question");
     return out;
   },
 

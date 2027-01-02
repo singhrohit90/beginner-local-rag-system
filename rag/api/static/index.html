@@ -68,7 +68,7 @@
   .skeleton .bar.short { width: 55%; }
   @keyframes shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
   .head { display: flex; justify-content: space-between; align-items: center; }
-  #status { display: flex; align-items: center; gap: 6px; cursor: help; }
+  #status { display: flex; align-items: center; gap: 6px; cursor: help; background: none; border: 0; padding: 0; font: inherit; color: inherit; }  /* a real button (Enter and Space work) that looks like the old label */
   .light { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: var(--muted); }
   .light.green { background: var(--good); } .light.amber { background: var(--warn); } .light.red { background: var(--bad); }
   #starting { color: var(--warn); margin-bottom: 8px; }
@@ -114,9 +114,9 @@
   <section id="chat">
     <div class="head">
       <h2 id="title">Select or upload a document</h2>
-      <span id="status" tabindex="0" role="status" title="Checking...">
-        <span id="light" class="light"></span><small id="statusText" class="meta">checking</small>
-      </span>
+      <button type="button" id="status" title="Checking...">
+        <span id="light" class="light"></span><small id="statusText" class="meta" role="status">checking</small>
+      </button>
     </div>
     <div id="logwrap">
       <div id="log"></div>
@@ -477,6 +477,8 @@ async function askContent(question, ids, signal, onText, onNote) {
 const nameButtons = new Map();  // document id -> the name button now on the page, so focus survives a redraw
 async function refresh() {
   docs = await api("/v1/documents");
+  let heldFocus = null;  // the document whose name button has the focus now: the redraw destroys that button
+  for (const [id, button] of nameButtons) if (button === document.activeElement) heldFocus = id;
   const box = $("docs"); box.replaceChildren(); nameButtons.clear();
   for (const d of docs) {
     const nameButton = el("button", { type: "button", class: "docname", textContent: d.name, ariaPressed: String(selected === d.id) });
@@ -504,6 +506,7 @@ async function refresh() {
     node.append(el("div", {}, del));
     box.append(node);
   }
+  if (heldFocus && nameButtons.has(heldFocus)) nameButtons.get(heldFocus).focus();  // a keyboard user stays on the document they were on
   if (docs.some((d) => d.state === "queued" || d.state === "processing")) schedulePoll();
 }
 
@@ -622,6 +625,7 @@ $("ask").onsubmit = async (e) => {
       msg.prepend(el("span", { class: "tag bad" }, streamed ? "incomplete" : "no answer"), el("br"));
       msg.append(el("br"), el("span", { class: "errtext" }, longText(err.message)));
       keepInView(msg, true); checkStatus();
+      $("live").textContent = "No answer: the question failed";  // the error text is not a live region
       $("detail").replaceChildren(DETAIL_HINT);
       r = null;
     }
@@ -638,7 +642,7 @@ $("ask").onsubmit = async (e) => {
       msg.onclick = () => showAnswer(msg, r);
       if (r.kind !== "clarify") {  // a real button, so the sources open from the keyboard too
         const show = el("button", { type: "button", class: "showsrc", textContent: "Show sources" });
-        show.onclick = (e) => { e.stopPropagation(); showAnswer(msg, r); $("detail").focus(); };
+        show.onclick = (e) => { e.stopPropagation(); showAnswer(msg, r, show); $("detail").focus(); };  // "Back to answer" returns to this button
         msg.append(show);
       }
       msg.click(); keepInView(msg, true);
