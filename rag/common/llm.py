@@ -163,7 +163,7 @@ class OllamaLLM:
         )
 
 
-DEFAULT_REMOTE_URL = "http://127.22.10.1:30007/v1"
+DEFAULT_REMOTE_URL = "http://127.22.1.40:30007/v1"
 DEFAULT_REMOTE_MODEL = "/models/gpt-oss-20b"
 DEFAULT_REASONING_BUDGET = 3000
 

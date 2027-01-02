@@ -334,12 +334,12 @@ def test_deleting_a_document_also_deletes_its_traces(tmp_path):
 
 def test_model_errors_do_not_reveal_internal_addresses(tmp_path):
     def broken(system, user):
-        raise RuntimeError("cannot reach the model server at http://127.22.10.1:30007/v1/chat/completions (refused)")
+        raise RuntimeError("cannot reach the model server at http://127.22.1.40:30007/v1/chat/completions (refused)")
 
     client, _ = make_client(tmp_path, llm=FakeLLM(broken))
     doc_id = upload(client, make_pdf(REPLICATION)).json()["id"]
     detail = client.post(f"/v1/documents/{doc_id}/ask", json={"question": "replication"}).json()["detail"]
-    assert "127.22.10.1" not in detail and "cannot reach the model server" in detail
+    assert "127.22.1.40" not in detail and "cannot reach the model server" in detail
 
 
 def opensearch_client_or_skip():

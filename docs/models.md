@@ -23,7 +23,7 @@ Three kinds of model are used. None of them looks at page images: every model he
 
 The server reported `max_model_len = 131072` for `/models/gpt-oss-20b` on 2026-10-26. It was read with this one-off command (run from the repo root, tunnel up):
 
-`python -c "import json,urllib.request; from rag.common.secrets import setting; u=setting('REMOTE_URL','http://127.22.10.1:30007/v1').rstrip('/')+'/models'; k=setting('REMOTE_API_KEY',''); r=urllib.request.Request(u, headers={'Authorization': 'Bearer '+k} if k else {}); d=json.load(urllib.request.urlopen(r, timeout=10)); print([(m['id'], m.get('max_model_len')) for m in d['data']])"`
+`python -c "import json,urllib.request; from rag.common.secrets import setting; u=setting('REMOTE_URL','http://127.22.1.40:30007/v1').rstrip('/')+'/models'; k=setting('REMOTE_API_KEY',''); r=urllib.request.Request(u, headers={'Authorization': 'Bearer '+k} if k else {}); d=json.load(urllib.request.urlopen(r, timeout=10)); print([(m['id'], m.get('max_model_len')) for m in d['data']])"`
 
 Exact output: `[('/models/gpt-oss-20b', 131072)]`
 
