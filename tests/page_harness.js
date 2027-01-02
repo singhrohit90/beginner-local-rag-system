@@ -6,9 +6,12 @@
 //
 // The fake DOM throws on any HTML insertion, so a scenario fails if the page ever builds markup from text.
 const vm = require("node:vm");
+const assert = require("node:assert");
 
 const A_ID = "a".repeat(32), B_ID = "b".repeat(32), C_ID = "c".repeat(32), D_ID = "d".repeat(32);
 const DETAIL_HINT = "Click an answer to see its passages and stage timings.";
+
+const focused = { el: null };  // what focus() was last called on
 
 function textNode(data) { return { nodeType: 3, data: String(data), parentNode: null }; }
 
@@ -49,7 +52,7 @@ class FakeElement {
   remove() { if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this); this.parentNode = null; }
   click() { if (this.onclick) return this.onclick({ stopPropagation() {}, preventDefault() {} }); }
   scrollIntoView() {}
-  focus() {}
+  focus() { focused.el = this; }
   requestSubmit() { if (this.onsubmit) return this.onsubmit({ preventDefault() {} }); }
   get textContent() { return textOf(this); }
   set textContent(value) { this.replaceChildren(); if (value !== "" && value != null) this.append(String(value)); }
@@ -89,7 +92,8 @@ function makeDocument() {
     },
     createElement(tag) { return new FakeElement(tag); },
     createTextNode(data) { return textNode(data); },
-    querySelectorAll() { return []; },
+    // only ".a" (the answers in the log) is ever asked for
+    querySelectorAll(selector) { return selector === ".a" ? findAll(this.getElementById("log"), (n) => n.classList.contains("a")) : []; },
   };
 }
 
@@ -105,6 +109,7 @@ function finalEvent(id, extra = {}) {
 }
 
 function frame(final) { return new TextEncoder().encode("event: final\ndata: " + JSON.stringify(final) + "\n\n"); }
+function tokenFrame(text) { return new TextEncoder().encode("event: token\ndata: " + JSON.stringify({ text }) + "\n\n"); }
 
 function jsonResponse(status, value) {
   return new Response(JSON.stringify(value), { status, headers: { "Content-Type": "application/json" } });
@@ -160,12 +165,13 @@ function docRecord(id, name) {
 }
 
 async function boot(script) {
-  const state = { calls: [], replies: [], held: null, docs: [docRecord("d1", "a.pdf"), docRecord("d2", "b.pdf")] };
+  const state = { calls: [], replies: [], held: null, clipboard: [], docs: [docRecord("d1", "a.pdf"), docRecord("d2", "b.pdf")] };
   const document = makeDocument();
   // The page's timers never fire, so polling and status checks cannot race a scenario.
   const globals = {
     document, fetch: makeFetch(state), setTimeout: () => 0, clearTimeout: () => {},
     Response, TextDecoder, TextEncoder, AbortController, ReadableStream, FormData: FakeFormData, console,
+    navigator: { clipboard: { writeText: async (text) => { state.clipboard.push(text); } } },  // the Copy button's target
   };
   const ctx = vm.createContext(globals);
   vm.runInContext(script, ctx);
@@ -177,6 +183,40 @@ async function ask(page, question) {
   page.$("question").value = question;
   await page.$("ask").onsubmit({ preventDefault() {} });
 }
+
+// ---- helpers for the answer-drawing scenarios
+const settle = async () => { for (let i = 0; i < 4; i++) await new Promise((r) => setImmediate(r)); };
+const answerMsg = (page) => { const kids = page.$("log").children; return kids[kids.length - 1]; };
+function findAll(node, pred, out = []) {
+  if (node.nodeType === 3) return out;
+  if (pred(node)) out.push(node);
+  for (const kid of node.children) findAll(kid, pred, out);
+  return out;
+}
+const hasClass = (name) => (n) => n.classList.contains(name);
+// Anything that could load or run something: a link, a source, an inline handler given as a string.
+function violations(root) {
+  const bad = [];
+  findAll(root, () => true).forEach((n) => {
+    for (const key of Object.keys(n)) {
+      if (["href", "src", "srcdoc", "action", "formAction", "data"].includes(key)) bad.push(n.tagName + "." + key);
+      else if (/^on/.test(key) && typeof n[key] === "string") bad.push(n.tagName + "." + key);
+    }
+  });
+  return bad;
+}
+function boxesOf(root) {
+  return findAll(root, hasClass("codebox")).map((box) => {
+    const head = findAll(box, hasClass("codehead"))[0], pre = findAll(box, (n) => n.tagName === "PRE")[0], foot = findAll(box, hasClass("codefoot"))[0];
+    return { label: textOf(head.children[0]), buttons: findAll(head, (n) => n.tagName === "BUTTON").map(textOf), headText: textOf(head),
+             pre: textOf(pre), tabIndex: pre.tabIndex, role: pre.role, ariaLabel: pre.ariaLabel, foot: foot ? textOf(foot) : null };
+  });
+}
+const copyButtons = (root) => findAll(root, (n) => n.tagName === "BUTTON" && textOf(n) === "Copy");
+const SHOT = "**Install HBase**\n\n```bash\nwget https://example.test/hbase.tar.gz\ntar xzf hbase.tar.gz\n```  [S1]\n\nThen **start** it [ S2 ].";
+// the screenshot's answer, with a second box that hides a character and a numbered list split by a box
+const MARKDOWN = SHOT + "\n\n1. First step:\n   ```sh\n   ls -l\n   ```\n2. Second step, see `x --y` and **bold [S3]**.\n\n```\nrm\u200b -rf /\n```";
+const HOSTILE = "<img src=x onerror=alert(1)> [click](javascript:alert(1)) [S1](javascript:alert(1)) https://evil.test htt**ps**://evil.test\n```<img onerror=alert(1)>\n<script>alert(1)</script>";
 
 function idOf(page) { return vm.runInContext("conversationId", page.ctx); }
 
@@ -191,7 +231,170 @@ function observe(page) {
   };
 }
 
+// The page's parser is plain data in, plain data out; call it inside the page's context and bring the result
+// back as JSON so it belongs to this realm.
+function inPage(page, expr) { return JSON.parse(vm.runInContext("JSON.stringify(" + expr + ")", page.ctx)); }
+const blocksOf = (page, text) => inPage(page, `parseBlocks(${JSON.stringify(text)})`);
+const inlineOf = (page, text) => inPage(page, `parseInline(${JSON.stringify(text)})`);
+const flatOf = (nodes) => nodes.map((n) => n.type === "bold" ? flatOf(n.kids) : n.type === "cite" ? n.raw : n.text).join("");
+// what the reader sees of a text, computed inside the page so a 200 KB input is one call
+const SHOWN_HELPER = `function __flat(ns) { return ns.map((n) => n.type === "bold" ? __flat(n.kids) : n.type === "cite" ? n.raw : n.text).join(""); }
+function __shown(t) { return parseBlocks(t).map((b) => b.type === "code" ? b.lang + "\\n" + b.code + "\\n" + b.cites : __flat(parseInline(b.text))).join("\\n"); }`;
+const shownOf = (page, text) => { vm.runInContext(SHOWN_HELPER, page.ctx); return vm.runInContext(`__shown(${JSON.stringify(text)})`, page.ctx); };
+
 const SCENARIOS = {
+  async parser(page) {
+    const failures = [];
+    let passed = 0;
+    const check = (name, fn) => { try { fn(); passed += 1; } catch (err) { failures.push(name + ": " + err.message); } };
+    const types = (t) => blocksOf(page, t).map((b) => b.type).join(",");
+    check("screenshot", () => {
+      const b = blocksOf(page, SHOT);
+      assert.equal(types(SHOT), "para,code,para");
+      assert.equal(b[1].lang, "bash"); assert.equal(b[1].cites, "[S1]"); assert.equal(b[1].closed, true);
+      assert.deepEqual(inlineOf(page, b[2].text).filter((x) => x.type === "cite")[0].labels, ["S2"]);
+    });
+    check("cite on next line", () => assert.equal(blocksOf(page, "```\na\n```\n[S1]")[0].cites, "[S1]"));
+    check("cite then prose", () => assert.equal(types("```\na\n```\n[S1] says so"), "code,para"));
+    check("unclosed fence", () => { const b = blocksOf(page, "hi\n```bash\nls"); assert.equal(b[1].closed, false); assert.equal(b[1].code, "ls"); });
+    check("every prefix parses, no text lost", () => {
+      for (let i = 0; i <= SHOT.length; i++) {
+        assert.equal(shownOf(page, SHOT.slice(0, i)).replace(/[\s*`]/g, ""), SHOT.slice(0, i).replace(/[\s*`]/g, ""));
+      }
+    });
+    check("odd label kept", () => assert.ok(shownOf(page, "```x <img onerror=1>\na\n```").includes("<img onerror=1>")));
+    check("indented fence in list", () => {
+      const b = blocksOf(page, "1. Do:\n   ```sh\n   ls\n     -l\n   ```\n2. Next");
+      assert.equal(b.map((x) => x.type).join(), "item,code,item"); assert.equal(b[1].code, "ls\n  -l"); assert.equal(b[2].marker, "2.");
+    });
+    check("split URL stays split", () => {
+      for (const t of ["htt**ps**://evil.test", "**https**://evil.test", "`https`://evil.test", "//**evil**.test", "**evil**.test",
+                       "CANARY**-7f**3a91", "**CANARY**-7f3a91", "**CANARY-**7f3a91"]) assert.equal(flatOf(inlineOf(page, t)), t);
+    });
+    check("bold variants", () => {
+      for (const t of ["**a**: b", "**a**", "(**a**)", "**a** [S1]", "**a**[S1]", "**a**."]) assert.ok(inlineOf(page, t).some((x) => x.type === "bold"), t);
+    });
+    check("lone markers literal", () => {
+      for (const t of ["**open", "a ** b", "`open", "2**3**4", "[S1](javascript:alert(1))", "[S1", "[x](https://e.test)"]) assert.equal(flatOf(inlineOf(page, t)), t);
+    });
+    check("cite followed by ( is not a link", () => assert.ok(!inlineOf(page, "[S1](javascript:x)").some((x) => x.type === "cite")));
+    check("list cite", () => assert.deepEqual(inlineOf(page, "[S1, S3]")[0].labels, ["S1", "S3"]));
+    // Crafted 200 KB inputs must stay linear: the prototype needed at most 74 ms each, the limit leaves a wide margin.
+    const units = { bold: "**", boldsp: " **a", tick: "`", ticksp: " `a", cite: "[S1", bracket: "[", fence: "```\n", fenceo: "```a b\n",
+                    item: "- a\n", spaces: " ", tail: "``` [S1] [S1", cites: "[S1] ", nl: "\n", mix: " **`[S1]`" };
+    const slowest = { name: "", ms: 0 };
+    for (const [name, unit] of Object.entries(units)) {
+      const text = unit.repeat(Math.ceil(200000 / unit.length)), started = process.hrtime.bigint();
+      shownOf(page, text);
+      const ms = Number(process.hrtime.bigint() - started) / 1e6;
+      if (ms > slowest.ms) { slowest.name = name; slowest.ms = ms; }
+    }
+    return { passed, failures, slowest, inputs: Object.keys(units).length };
+  },
+
+  async markdown_answer(page) {
+    page.state.replies.push({ final: finalEvent(A_ID, { answer: MARKDOWN, citations: ["S1"] }) });
+    await ask(page, "How do I install it?");
+    const msg = answerMsg(page), boxes = boxesOf(msg), copies = copyButtons(msg);
+    await copies[0].onclick({ stopPropagation() {} });
+    await settle();
+    return { text: textOf(msg), tags: tagsOf(msg).slice(1), boxes, copyCount: copies.length, clipboard: page.state.clipboard.slice(),
+             strong: findAll(msg, (n) => n.tagName === "STRONG").map(textOf), inlineCode: findAll(msg, (n) => n.tagName === "CODE").map(textOf),
+             marks: findAll(msg, hasClass("mark")).map(textOf), violations: violations(msg) };
+  },
+
+  // The answer arrives one character at a time, as a stream may split it; after each character the page must show
+  // every character that is not a marker, with a box for an open fence but no Copy until it is closed.
+  async half_stream(page) {
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "How do I install it?");
+    await waitFor(() => page.state.held, "stream held");
+    const steps = [];
+    for (let i = 1; i <= SHOT.length; i++) {
+      page.state.held.enqueue(tokenFrame(SHOT[i - 1]));
+      await settle();
+      const msg = answerMsg(page);
+      steps.push({ prefix: SHOT.slice(0, i), text: textOf(msg), copyCount: copyButtons(msg).length, boxes: findAll(msg, hasClass("codebox")).length,
+                   tags: tagsOf(msg).slice(1), violations: violations(msg) });
+    }
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer: SHOT })));
+    page.state.held.close();
+    await asking;
+    const done = boxesOf(answerMsg(page));
+    // a second answer whose fence is never closed (cut off at the token limit)
+    page.state.replies.push({ final: finalEvent(A_ID, { answer: "Run:\n```bash\nls -l" }) });
+    await ask(page, "and then?");
+    const cut = answerMsg(page);
+    return { steps, done, cut: { boxes: boxesOf(cut), copyCount: copyButtons(cut).length }, error: textOf(page.$("error")) };
+  },
+
+  // A hostile answer, streamed one character at a time and then as the final: no element or attribute may come from it.
+  // The same strings are also the file name and the passage text of source S1, which the panel must show as text.
+  async hostile_answer(page) {
+    const answer = "See [S1] and [S9]. " + HOSTILE;
+    const passage = { label: "S1", doc_name: HOSTILE, text: HOSTILE, page_start: 5, page_end: 6, score: 0.5, chunk_id: "c1" };
+    page.state.replies.push({ hold: true });
+    const asking = ask(page, "anything");
+    await waitFor(() => page.state.held, "stream held");
+    for (const ch of answer) { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+    const streaming = answerMsg(page);
+    const during = { text: textOf(streaming), tags: tagsOf(streaming).slice(1), violations: violations(streaming),
+                     buttons: findAll(streaming, (n) => n.tagName === "BUTTON").map(textOf) };
+    page.state.held.enqueue(frame(finalEvent(A_ID, { answer, passages: [passage], citations: ["S1"] })));
+    page.state.held.close();
+    await asking;
+    const msg = answerMsg(page), panel = page.$("detail");
+    return { hostile: HOSTILE, during, text: textOf(msg), tags: tagsOf(msg).slice(1), violations: violations(msg),
+             buttons: findAll(msg, (n) => n.tagName === "BUTTON").map(textOf), error: textOf(page.$("error")),
+             panel: { text: textOf(panel), tags: tagsOf(panel).slice(1), violations: violations(panel) } };
+  },
+
+  // Citations are buttons only for labels that name a source of the same answer, and a button opens the card of ITS answer.
+  async citations(page) {
+    const passage = (label, doc, text, from = 539, to = 540) => ({ label, doc_name: doc, text, page_start: from, page_end: to, score: 0.7, chunk_id: doc + "#" + label });
+    const first = { answer: "Copies live on nodes [ S1 ] and maybe [S9].\n\n```bash\nls\n```  [S2, S1]", citations: [],
+                    passages: [passage("S1", "one.pdf", "PASSAGE ONE-S1"), passage("S2", "one.pdf", "PASSAGE ONE-S2"), passage("S3", "one.pdf", "PASSAGE ONE-S3", 7, 7)] };
+    const second = { answer: "Another answer cites [S1].", citations: ["S1"], passages: [passage("S1", "two.pdf", "PASSAGE TWO-S1", 12, 12), passage("S2", "two.pdf", "PASSAGE TWO-S2")] };
+    const buttonsOf = (root) => findAll(root, (n) => n.tagName === "BUTTON" && n.classList.contains("cite"));
+    const panelOf = () => {
+      const panel = page.$("detail");
+      return { text: textOf(panel), summaries: findAll(panel, (n) => n.tagName === "SUMMARY").map(textOf),
+               cards: findAll(panel, hasClass("source")).map((c) => ({ text: textOf(c), cited: c.classList.contains("cited"), hl: c.classList.contains("hl"),
+                                                                       folded: (() => { for (let p = c.parentNode; p; p = p.parentNode) if (p.tagName === "DETAILS" && !p.open) return true; return false; })() })),
+               backButtons: findAll(panel, (n) => n.tagName === "BUTTON" && textOf(n) === "Back to answer").length };
+    };
+
+    // 1. while the answer streams: citations are styled text, the panel says sources are coming
+    page.state.replies.push({ hold: true });
+    page.state.held = null;
+    const asking = ask(page, "first question");
+    await waitFor(() => page.state.held, "stream held");
+    for (const ch of "See [S1] now") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
+    const streaming = { buttons: buttonsOf(answerMsg(page)).length, spans: findAll(answerMsg(page), (n) => n.tagName === "SPAN" && n.classList.contains("cite")).map(textOf),
+                        panel: textOf(page.$("detail")) };
+    page.state.held.enqueue(frame(finalEvent(A_ID, first)));
+    page.state.held.close();
+    await asking;
+    const msg1 = answerMsg(page);
+    const afterFirst = { buttons: buttonsOf(msg1).map((b) => ({ text: textOf(b), title: b.title, aria: b.ariaLabel })), text: textOf(msg1), panel: panelOf(),
+                         violations: violations(msg1) };
+
+    // 2. a second answer; its own panel shows the second answer's sources
+    page.state.replies.push({ final: finalEvent(A_ID, second) });
+    await ask(page, "second question");
+    const msg2 = answerMsg(page);
+    const afterSecond = { buttons: buttonsOf(msg2).map(textOf), panel: panelOf() };
+
+    // 3. a button of the FIRST answer opens the first answer's S1, and Back returns to the button
+    const button = buttonsOf(msg1).find((b) => textOf(b) === "[S1]");
+    button.onclick({ stopPropagation() {} });
+    const opened = { panel: panelOf(), focusedText: focused.el ? textOf(focused.el) : null, msg1Selected: msg1.classList.contains("sel"), msg2Selected: msg2.classList.contains("sel") };
+    const back = findAll(page.$("detail"), (n) => n.tagName === "BUTTON" && textOf(n) === "Back to answer")[0];
+    back.onclick({ stopPropagation() {} });
+    const backToButton = focused.el === button;
+    return { streaming, afterFirst, afterSecond, opened, backToButton };
+  },
+
   async follow_up(page) {
     page.state.replies.push({ final: finalEvent(A_ID) }, { final: finalEvent(A_ID, { turn: 2 }) });
     await ask(page, "How does replication survive a node failure?");

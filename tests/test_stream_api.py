@@ -151,8 +151,17 @@ def test_the_page_reads_the_stream_and_shows_text_only(tmp_path):
     client, _ = make_client(tmp_path)
     page = client.get("/").text
     assert "async function streamAsk" in page and "/v1/ask/stream" in page
-    assert "shown.data += text" in page and "replaced after the final check" in page
+    assert "replaced after the final check" in page
     assert ".innerHTML" not in page  # streamed text is untrusted: only text nodes and textContent
+    # The page used to append each token to one text node ("shown.data += text"), which pinned the source text.
+    # It now draws parsed blocks, so behaviour is checked instead: no character lost while streaming, and no
+    # element, link or handler made from a hostile answer.
+    from tests.test_page_conversation import run_harness
+    half = run_harness(tmp_path, "half_stream")
+    assert len(half["steps"]) > 100 and all(not s["violations"] for s in half["steps"])
+    hostile = run_harness(tmp_path, "hostile_answer")
+    assert hostile["violations"] == [] and hostile["text"].count("https://evil.test") == 1
+    assert set(hostile["tags"]) <= {"DIV", "SPAN", "BR", "SMALL", "STRONG", "CODE", "PRE", "BUTTON"}
 
 
 # ---- fixes from the ultrareview of the streaming work ---------------------------------------------

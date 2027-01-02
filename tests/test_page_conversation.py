@@ -230,3 +230,106 @@ def test_the_page_matches_the_server_conversation_errors(tmp_path):
     page = page_text(tmp_path)
     for text in ("no such conversation", "conversation is full", "conversation is busy"):
         assert text in page
+
+
+# ---- the answer parser: code boxes and citations (blocks first, then inline) -----------------------------
+
+def test_the_answer_parser_passes_its_checks_and_stays_linear(tmp_path):
+    obs = run_harness(tmp_path, "parser")
+    assert obs["failures"] == []
+    assert obs["passed"] == 12  # the twelve checks of the prototype
+    assert obs["inputs"] == 14 and obs["slowest"]["ms"] < 3000, obs["slowest"]  # 14 crafted 200 KB inputs; the prototype's worst was 74 ms
+
+
+# ---- the answer drawn as blocks: code boxes, and nothing interactive made from the model's text -------------
+
+DRAWN_TAGS = {"DIV", "SPAN", "BR", "SMALL", "STRONG", "CODE", "PRE", "BUTTON"}
+WGET = "wget https://example.test/hbase.tar.gz\ntar xzf hbase.tar.gz"
+
+
+def test_an_answer_shows_code_in_a_box_with_a_copy_button(tmp_path):
+    obs = run_harness(tmp_path, "markdown_answer")
+    bash, sh, hidden = obs["boxes"]
+    assert bash["label"] == "bash" and bash["pre"] == WGET and bash["buttons"] == ["Copy"]
+    assert bash["foot"] == "Source: [S1]"  # the citation after the closing fence moved to the box
+    assert bash["tabIndex"] == 0 and bash["role"] == "region" and bash["ariaLabel"] == "bash code"
+    assert sh["label"] == "sh" and sh["pre"] == "ls -l"  # the fence inside a numbered list lost its indent
+    assert obs["marks"] == ["1. ", "2. "]  # a list split by a box does not restart at 1
+    assert hidden["label"] == "code" and hidden["buttons"] == [] and "Contains hidden characters" in hidden["headText"]
+    assert obs["copyCount"] == 2 and obs["clipboard"] == [WGET]  # the code only, with no final line break
+    assert obs["strong"] == ["Install HBase", "start", "bold [S3]"] and "x --y" in obs["inlineCode"]
+    assert set(obs["tags"]) <= DRAWN_TAGS and obs["violations"] == []
+
+
+def _without_markers(text: str) -> str:
+    return re.sub(r"[\s*`]", "", text)
+
+
+def _is_subsequence(small: str, big: str) -> bool:
+    it = iter(big)
+    return all(ch in it for ch in small)
+
+
+def test_a_half_streamed_answer_never_loses_text_or_breaks_the_page(tmp_path):
+    obs = run_harness(tmp_path, "half_stream")
+    steps = obs["steps"]
+    assert len(steps) > 100
+    closing = steps[-1]["prefix"].index("```  [S1]") + len("```  [S1]")
+    for step in steps:
+        prefix = step["prefix"]
+        assert _is_subsequence(_without_markers(prefix), _without_markers(step["text"])), prefix  # no character lost
+        assert set(step["tags"]) <= DRAWN_TAGS and step["violations"] == [], prefix
+        assert step["copyCount"] <= 1
+        if "```" in prefix and prefix.count("```") == 1:
+            assert step["boxes"] == 1 and step["copyCount"] == 0, prefix  # an open fence is a box with no Copy yet
+        if len(prefix) >= closing:
+            assert step["boxes"] == 1 and step["copyCount"] == 1, prefix
+    assert [b["label"] for b in obs["done"]] == ["bash"] and obs["done"][0]["buttons"] == ["Copy"]
+    cut = obs["cut"]  # a fence never closed: still a box, Copy and a note once the answer is final
+    assert cut["copyCount"] == 1 and len(cut["boxes"]) == 1 and cut["boxes"][0]["pre"] == "ls -l"
+    assert "This code block was not closed" in cut["boxes"][0]["foot"]
+    assert obs["error"] == ""
+
+
+def test_a_hostile_answer_makes_no_element_link_or_handler(tmp_path):
+    obs = run_harness(tmp_path, "hostile_answer")
+    for shown in (obs["during"], obs):
+        assert set(shown["tags"]) <= DRAWN_TAGS, shown["tags"]
+        assert shown["violations"] == []  # no href, src or on... string on any node
+        for literal in ("<img src=x onerror=alert(1)>", "[click](javascript:alert(1))", "[S1](javascript:alert(1))",
+                        "htt**ps**://evil.test", "<img onerror=alert(1)>", "<script>alert(1)</script>"):
+            assert literal in shown["text"], literal
+        assert shown["text"].count("https://evil.test") == 1  # the split URL was not put back together
+    assert obs["during"]["buttons"] == []  # while streaming there are no sources, so a citation is not pressable
+    assert sorted(obs["buttons"]) == ["Copy", "[S1]"]  # Copy and the one citation that names a source; [S9] and [S1](...) are text
+    assert obs["error"] == ""
+    # the same strings as a file name and as passage text: shown as text in the panel, and nothing made from them
+    panel = obs["panel"]
+    assert panel["violations"] == [] and not {"IMG", "SCRIPT", "A", "IFRAME"} & set(panel["tags"])
+    assert panel["text"].count("<img src=x onerror=alert(1)>") == 2 and "<script>alert(1)</script>" in panel["text"]
+
+
+def test_a_citation_is_a_button_only_for_a_source_of_the_same_answer(tmp_path):
+    obs = run_harness(tmp_path, "citations")
+    # streaming: styled text, and the panel does not show the previous answer's sources under the new question
+    assert obs["streaming"]["buttons"] == 0 and obs["streaming"]["spans"] == ["[S1]"]
+    assert obs["streaming"]["panel"] == "Sources appear when the answer is complete."
+    first = obs["afterFirst"]
+    # "[ S1 ]" and the footer's "[S2, S1]" count as citations; [S9] names nothing, so it stays text
+    assert [b["text"] for b in first["buttons"]] == ["[S1]", "[S2]", "[S1]"]
+    assert first["buttons"][0]["title"] == "Source S1: one.pdf, PDF pages 539-540" == first["buttons"][0]["aria"]
+    assert "[S9]" in first["text"] and first["violations"] == []
+    panel = first["panel"]
+    assert "cited: S1, S2" in panel["text"]  # read by the page's parser; the server's own list for this answer was empty
+    assert [c["cited"] for c in panel["cards"]] == [True, True, False]
+    assert panel["cards"][2]["folded"] and not panel["cards"][0]["folded"]  # not cited: folded; cited: open
+    assert "Also sent to the model, not cited (1)" in panel["summaries"] and "Pipeline details" in panel["summaries"]
+    assert all("one.pdf" in c["text"] for c in panel["cards"])  # the document name is always shown
+    # a second answer has its own sources
+    assert obs["afterSecond"]["buttons"] == ["[S1]"] and "PASSAGE TWO-S1" in obs["afterSecond"]["panel"]["text"]
+    # S1 of the first answer, pressed after the second was asked, opens the first answer's S1
+    opened = obs["opened"]
+    assert "PASSAGE ONE-S1" in opened["panel"]["text"] and "PASSAGE TWO" not in opened["panel"]["text"]
+    assert opened["panel"]["cards"][0]["hl"] and "PASSAGE ONE-S1" in opened["focusedText"]
+    assert opened["msg1Selected"] and not opened["msg2Selected"]
+    assert opened["panel"]["backButtons"] == 3 and obs["backToButton"] is True
