@@ -188,11 +188,22 @@ const CLOSE_TAIL = /^[ \t.,;:!?()]*(?:\[ ?[SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9} ?\]
 const ONLY_CITES = /^[ \t]*(?:\[[ ]?[SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9}[ ]?\][ \t.,]{0,3})+$/;
 const CITE_EACH = /\[ ?[SD]\d{1,3}(?:, ?[SD]\d{1,3}){0,9} ?\]/g;
 const LANG = /^[A-Za-z0-9+#._-]{1,20}$/;
+// The first word after the ticks is a language only when it is one of these; "```import os" is code, not a label.
+const KNOWN_LANGS = new Set(["bash", "sh", "shell", "console", "python", "py", "js", "javascript", "ts", "typescript", "json", "yaml", "yml", "sql",
+  "html", "css", "xml", "ini", "toml", "diff", "text", "txt", "c", "cpp", "java", "go", "rust", "ruby", "php", "powershell", "ps1", "dockerfile",
+  "makefile", "markdown", "md", "code"]);
 const ITEM = /^([ \t]{0,12})(?:([-*+])|(\d{1,4})[.)])[ \t]+(\S.*)$/;
 const MARK_ONLY = /^([ \t]{0,12})(?:([-*+])|(\d{1,4})[.)])[ \t]+$/;
 const HEADING = /^#{1,6}[ \t]+(\S.*)$/;
 const citesIn = (s) => (s.match(CITE_EACH) || []).join(" ");
 const depthOf = (indent) => Math.min(3, indent.replace(/\t/g, "    ").length >> 1);  // a tab counts as four spaces
+
+// "Run:", "**Run:**" and "_Run:_" all end in a colon; the closing marks are skipped by a loop, not a pattern.
+function endsWithColon(text) {
+  let end = text.trimEnd().length;
+  while (end > 0 && (text[end - 1] === "*" || text[end - 1] === "_")) end--;
+  return end > 0 && text[end - 1] === ":";
+}
 
 // Where a code fence opens on a line: what comes before it, how many ticks, the label after them. It opens at the
 // line start, after a list marker ("1. ```sh") or after text ending in a colon ("Run this: ```sh"); any other
@@ -208,7 +219,7 @@ function fenceAt(line) {
   if (!before.trim()) return before.length <= 12 ? { lead: "", mark: null, indent: before.length, ticks, info } : null;
   const mark = MARK_ONLY.exec(before);
   if (mark) return { lead: "", mark, indent: before.length, ticks, info };
-  if (before.trimEnd().endsWith(":") && (!info || LANG.test(info))) {
+  if (endsWithColon(before) && (!info || LANG.test(info))) {
     return { lead: before.trimEnd(), mark: null, indent: before.length - before.trimStart().length, ticks, info };
   }
   return null;
@@ -251,7 +262,8 @@ function parseBlocks(text) {
       const block = { type: "code", lang: "", note: "", code: "", cites: "", closed: false };
       const space = info.search(/\s/), first = space < 0 ? info : info.slice(0, space);
       let label = info;
-      if (LANG.test(first)) { block.lang = first; label = info.slice(first.length).trim(); }
+      if (KNOWN_LANGS.has(first.toLowerCase())) { block.lang = first; label = info.slice(first.length).trim(); }
+      else if (info && !ONLY_CITES.test(info)) { code.push(info); label = ""; }  // not a language: the whole line is the first line of code
       // citations leave the code; any other label is shown beside the language, never copied and never lost
       if (label) { if (ONLY_CITES.test(label)) block.cites = citesIn(label); else block.note = label; }
       for (i++; i < lines.length; i++) {
@@ -312,6 +324,10 @@ function parseInline(text, inBold = false) {
 // sources are known) citations that name a source of this answer.
 const HIDDEN_CHARS = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028\u2029\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\u{E0000}-\u{E007F}]/u;
 
+// U+FE0F right after a pictographic character only asks for the colour form of an emoji, so it is not hidden;
+// any other one still is. The replacement keeps the pictograph and is linear.
+const hasHidden = (text) => HIDDEN_CHARS.test(text.replace(/(\p{Extended_Pictographic})\uFE0F/gu, "$1"));
+
 function inlineNodes(nodes, cx) {
   const out = [];
   for (const n of nodes) {
@@ -324,11 +340,11 @@ function inlineNodes(nodes, cx) {
 }
 
 function codeBox(b, final, cx) {
-  const label = b.lang || "code", shown = b.code.replace(/\s+$/, "");  // no trailing blank line or spaces: a paste must not run by itself
+  const label = b.lang || "code", shown = b.code.trimEnd();  // no trailing blank line or spaces: a paste must not run by itself
   const pre = el("pre", { tabIndex: 0, role: "region", ariaLabel: label + " code" }, el("code", {}, shown));
   const head = el("div", { class: "codehead" }, el("span", {}, label));
   if (b.note) head.append(el("span", {}, b.note));  // an odd label after the language: shown, never copied
-  if (HIDDEN_CHARS.test(b.code)) head.append(el("span", {}, "Contains hidden characters"));  // a copy could differ from what is shown
+  if (hasHidden(b.code)) head.append(el("span", {}, "Contains hidden characters"));  // a copy could differ from what is shown
   else if (b.closed || final) {
     const copyLabel = "Copy " + label + " code";
     const copy = el("button", { type: "button", textContent: "Copy", title: "Copy the code only", ariaLabel: copyLabel });

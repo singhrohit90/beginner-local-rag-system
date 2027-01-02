@@ -551,3 +551,37 @@ def test_a_redraw_keeps_the_focus_on_a_checkbox_or_a_delete_button(tmp_path):  #
 def test_ask_stays_off_while_an_answer_streams(tmp_path):  # C4
     obs = run_harness(tmp_path, "send_while_streaming")
     assert obs == {"atStart": True, "afterRedraw": True, "afterAnswer": False}
+
+
+# ---- third review: parser and code box (findings C3, C5, C8, C9) ---------------------------------------------
+
+def test_a_code_box_is_not_quadratic_on_a_long_run_of_spaces_before_text(tmp_path):  # C3
+    obs = run_harness(tmp_path, "box_timing")
+    assert obs["ms"] < 300, obs["ms"]  # the regex version took 15.7 s at 100,000 spaces
+
+
+def test_the_lead_in_test_skips_a_long_run_of_marks_in_one_pass(tmp_path):  # C5
+    assert run_harness(tmp_path, "parser")["marksMs"] < 300
+
+
+def test_a_bold_lead_in_ending_in_a_colon_still_opens_a_box(parser_fixes):  # C5
+    got = parser_fixes["boldLead"]
+    assert got["kinds"] == "para,code,para"
+    code = got["blocks"][1]
+    assert code["lang"] == "bash" and code["code"] == "ls" and code["closed"] is True
+    assert got["cited"] == ["S1"]
+    assert parser_fixes["boldLeadNoColon"] == "para"  # no colon: a fence in the middle of a sentence stays text
+
+
+def test_only_a_known_language_name_is_a_language(parser_fixes):  # C8
+    block = parser_fixes["importFence"]
+    assert block["lang"] == "" and block["note"] == "" and block["code"] == "import os\nprint(os.sep)"
+    assert parser_fixes["knownLangs"] == ["Python", "bash", "ps1", "Dockerfile", "md", "cpp"]
+    assert parser_fixes["unknownLang"]["lang"] == "" and parser_fixes["unknownLang"]["code"] == "foo\nx"
+
+
+def test_an_ordinary_emoji_is_not_a_hidden_character_but_a_lone_selector_is(tmp_path):  # C9
+    obs = run_harness(tmp_path, "emoji_box")
+    assert obs["emoji"]["buttons"] == ["Copy"] and "hidden" not in obs["emoji"]["headText"]
+    for name in ("lone", "zero", "twice"):
+        assert obs[name]["buttons"] == [] and "Contains hidden characters" in obs[name]["headText"], name

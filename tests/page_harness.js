@@ -314,7 +314,11 @@ const SCENARIOS = {
     const quadStart = process.hrtime.bigint();
     shownOf(page, "```" + " ".repeat(32000) + "`");
     const quadMs = Number(process.hrtime.bigint() - quadStart) / 1e6;
-    return { passed, failures, slowest, quadMs, inputs: Object.keys(units).length };
+    // C5: the lead-in test skips trailing * and _ by a loop; a long run of them must cost one pass
+    const marksStart = process.hrtime.bigint();
+    shownOf(page, "x" + "*_".repeat(100000) + " ```sh\nls\n```");
+    const marksMs = Number(process.hrtime.bigint() - marksStart) / 1e6;
+    return { passed, failures, slowest, quadMs, marksMs, inputs: Object.keys(units).length };
   },
 
   // The parser's edge cases from the second review, one named observation each.
@@ -337,6 +341,15 @@ const SCENARIOS = {
     out.openCitesCounted = cited("```bash [S1]\nls\n```");
     out.strayTick = { cited: cited("Press the ` key to open it [S1].\nThen type `q`."), codes: inlineOf(page, "Press the ` key [S1].\nThen type `q`.").filter((n) => n.type === "code").map((n) => n.text) };
     out.tabDepths = blocksOf(page, "- a\n\t- b\n\t\t- c").map((b) => b.depth);
+    // C5: a bold lead-in such as "**Run:**" is still a lead-in that ends in a colon
+    const boldLead = "**Run:** ```bash\nls\n```\nThen check [S1].";
+    out.boldLead = { kinds: kinds(boldLead), blocks: blocksOf(page, boldLead), cited: cited(boldLead) };
+    out.boldLeadNoColon = kinds("**Run** ```bash");
+    // C8: only a known language name is a language; anything else on the fence line is code
+    const importFence = "```import os\nprint(os.sep)\n```";
+    out.importFence = blocksOf(page, importFence)[0];
+    out.knownLangs = ["Python", "bash", "ps1", "Dockerfile", "md", "cpp"].map((l) => blocksOf(page, "```" + l + "\nx\n```")[0].lang);
+    out.unknownLang = blocksOf(page, "```foo\nx\n```")[0];
     const hidden = ["\u061c", "\u180e", "\u3164", "\ufe0f", "\ufe00", "\u206a", "\u206f", "\u{e0041}", "\u{e007f}", "\u200b", "\u202e"];
     out.hidden = hidden.map((ch) => vm.runInContext(`HIDDEN_CHARS.test(${JSON.stringify(ch)})`, page.ctx));
     out.plain = vm.runInContext(`HIDDEN_CHARS.test("plain text, é, 日本, ok")`, page.ctx);
@@ -344,6 +357,25 @@ const SCENARIOS = {
   },
 
   // Code-box details: what Copy copies, what a screen reader hears, and how a failure is drawn.
+  // C3: the box must not spend quadratic time on a long run of spaces followed by text, once per streamed token.
+  async box_timing(page) {
+    const text = "```\n" + " ".repeat(40000) + "x";
+    const started = process.hrtime.bigint();
+    vm.runInContext(`(() => { const view = { body: el("div"), keys: [] }; drawAnswer(view, ${JSON.stringify(text)}, false, null); })()`, page.ctx);
+    return { ms: Number(process.hrtime.bigint() - started) / 1e6 };
+  },
+
+  // C9: an ordinary emoji (with U+FE0F after it) is not a hidden character; a lone U+FE0F still is.
+  async emoji_box(page) {
+    const out = {};
+    for (const [name, code] of Object.entries({ emoji: "echo \u26a0\ufe0f done", lone: "echo \ufe0f done", zero: "echo a\u200bb", twice: "echo \u26a0\ufe0f\ufe0f" })) {
+      page.state.replies.push({ final: finalEvent(A_ID, { answer: "```sh\n" + code + "\n```", citations: [] }) });
+      await ask(page, name);
+      out[name] = boxesOf(answerMsg(page))[0];
+    }
+    return out;
+  },
+
   async box_fixes(page) {
     const out = {};
     page.state.replies.push({ final: finalEvent(A_ID, { answer: "```sh\nrm -r build\n   \n```", citations: [] }) });
