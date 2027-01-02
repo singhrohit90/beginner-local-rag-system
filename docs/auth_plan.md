@@ -14,6 +14,7 @@ Decision: authentication will be done with Keycloak, not with a home-made API ke
 - Put the user id on every document: write `owner` in `status.json` at upload, and make `list`, `get`, `ask` and `delete` in `rag/api/service.py` refuse documents the caller does not own. This is the access-control test listed as untested in the security plan, and it matters more than the login itself.
 - The page (`rag/api/static/index.html`) gets its token through the Keycloak login redirect (authorization code with PKCE) and sends it as `Authorization: Bearer ...`.
 - Config from `.env`: `KEYCLOAK_ISSUER`, `KEYCLOAK_AUDIENCE`.
+- The source cards link to `/v1/documents/<id>/source#page=<n>` with a plain `<a>`, and a plain link sends no `Authorization` header. So once `current_owner` validates a bearer token, that link would get a 401 or 404. Change the page then: fetch the PDF with the token, turn the bytes into a blob URL (`URL.createObjectURL`) and open that at the page; or have the server hand out a short-lived signed URL for one document. Do this in the same change that adds the token check.
 
 ## Later, with the vector database
 - Store `owner` (and later groups) as metadata on every chunk, and filter on it inside the database query, not after retrieval. Filtering after retrieval leaks the existence of other users' documents through result counts and lets one user's chunks crowd out another's.

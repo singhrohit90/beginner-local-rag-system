@@ -202,10 +202,15 @@ class DocumentService:
         """The uploaded PDF's bytes. The owner check comes first, so another owner's id, an unknown or
         malformed id and a deleted document all raise the same NotFound. Bytes, not a file handle: an open
         file blocks deletion on Windows (uploads are limited to 50 MB)."""
-        self.get(doc_id, owner)
+        if doc_id in self._deleted:  # the folder may survive a delete that Windows refused; the id stays dead
+            raise NotFound(doc_id)
         try:
+            self.get(doc_id, owner)
             return (self._dir(doc_id) / "source.pdf").read_bytes()
-        except OSError:
+        except (NotFound, FileNotFoundError):  # no such owner, folder, status.json or source.pdf
+            raise NotFound(doc_id)
+        except (OSError, ValueError):  # unreadable or damaged: the caller still sees the same 404, the log says why
+            logger.exception("could not read the source PDF of %s", doc_id)
             raise NotFound(doc_id)
 
     @classmethod

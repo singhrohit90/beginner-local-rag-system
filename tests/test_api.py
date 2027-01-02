@@ -1004,3 +1004,29 @@ def test_the_source_owner_is_not_taken_from_a_header_or_query(two_users):
     who["name"] = "bob"
     response = client.get(f"/v1/documents/{alice_doc}/source?owner=alice", headers={"X-Owner": "alice"})
     assert response.status_code == 404
+
+
+def test_a_tombstoned_document_has_no_source_even_if_its_folder_survived(tmp_path):
+    client, service = make_client(tmp_path)
+    doc_id = upload(client, make_pdf(REPLICATION)).json()["id"]
+    service._deleted.add(doc_id)  # what delete() leaves when Windows refused to remove the folder
+    assert (tmp_path / "uploads" / doc_id / "source.pdf").is_file()
+    response = client.get(f"/v1/documents/{doc_id}/source")
+    assert response.status_code == 404 and response.json() == {"detail": "no such document"}
+
+
+def test_a_folder_without_status_is_a_404_and_an_unreadable_pdf_is_logged(tmp_path, caplog):
+    client, service = make_client(tmp_path)
+    doc_id = upload(client, make_pdf(REPLICATION)).json()["id"]
+    folder = tmp_path / "uploads" / doc_id
+    (folder / "status.json").unlink()
+    response = client.get(f"/v1/documents/{doc_id}/source")
+    assert response.status_code == 404 and response.json() == {"detail": "no such document"}
+
+    other = upload(client, make_pdf(COMPACTION), name="two.pdf").json()["id"]
+    (tmp_path / "uploads" / other / "source.pdf").unlink()
+    (tmp_path / "uploads" / other / "source.pdf").mkdir()  # reading a directory raises an OSError that is not "not found"
+    with caplog.at_level("ERROR", logger="rag.api"):
+        response = client.get(f"/v1/documents/{other}/source")
+    assert response.status_code == 404 and response.json() == {"detail": "no such document"}
+    assert any(other in r.getMessage() for r in caplog.records)
