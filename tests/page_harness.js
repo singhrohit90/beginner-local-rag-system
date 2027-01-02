@@ -424,14 +424,20 @@ const SCENARIOS = {
     at(700);  // at the end (1000 - 300)
     scrolls.length = 0;
     for (const ch of "ab") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
-    out.atEnd = { scrolls: scrolls.length, jumpHidden: jump.hidden };
+    // the log itself is set to its end: scrollIntoView("nearest") does nothing for an answer taller than the log
+    out.atEnd = { atBottom: log.scrollTop === log.scrollHeight, jumpHidden: jump.hidden };
     at(100);  // the reader scrolls up
     scrolls.length = 0;
     for (const ch of "cd") { page.state.held.enqueue(tokenFrame(ch)); await settle(); }
-    out.scrolledUp = { scrolls: scrolls.length, jumpHidden: jump.hidden, text: textOf(answerMsg(page)) };
-    scrolls.length = 0;
+    out.scrolledUp = { scrollTop: log.scrollTop, scrolls: scrolls.length, jumpHidden: jump.hidden, text: textOf(answerMsg(page)) };
+    // the log grows with no scroll event (as in a browser), then text arrives again: still following if it was
+    log.scrollTop = 1000; if (log.onscroll) log.onscroll();  // the reader is back at the end
+    log.scrollHeight = 1800;  // a long code box arrived, so the log is far longer than one screen
+    page.state.held.enqueue(tokenFrame("e")); await settle();
+    out.afterGrowth = { atBottom: log.scrollTop === log.scrollHeight };
+    at(100);
     jump.click();
-    out.afterJump = { scrolled: scrolls.length > 0 || log.scrollTop === log.scrollHeight, jumpHidden: jump.hidden };
+    out.afterJump = { scrolled: log.scrollTop === log.scrollHeight, jumpHidden: jump.hidden };
     at(100);  // up again, then the answer completes
     scrolls.length = 0;
     page.state.held.enqueue(frame(finalEvent(A_ID, { answer: "abcd [S1]", passages: [{ label: "S1", doc_id: "0123456789ab", doc_name: "a.pdf", text: "P", page_start: 1, page_end: 1, score: 1, chunk_id: "c" }] })));
@@ -446,7 +452,7 @@ const SCENARIOS = {
     jump.hidden = true;
     scrolls.length = 0;
     page.state.held.enqueue(tokenFrame("x")); await settle();
-    out.newQuestion = { scrolls: scrolls.length, jumpHidden: jump.hidden };
+    out.newQuestion = { atBottom: log.scrollTop === log.scrollHeight, jumpHidden: jump.hidden };
     page.state.held.enqueue(frame(finalEvent(A_ID, { turn: 2 })));
     page.state.held.close();
     await second;

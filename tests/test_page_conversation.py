@@ -323,12 +323,14 @@ def test_the_source_card_links_to_the_pdf_only_for_a_checked_id_and_page(tmp_pat
 def test_the_log_follows_the_stream_only_while_the_reader_is_at_its_end(tmp_path):
     obs = run_harness(tmp_path, "scroll_follow")
     assert obs["hasHandler"]
-    assert obs["atEnd"]["scrolls"] > 0 and obs["atEnd"]["jumpHidden"] is True
-    assert obs["scrolledUp"]["scrolls"] == 0 and obs["scrolledUp"]["jumpHidden"] is False  # text still arrives
+    assert obs["atEnd"] == {"atBottom": True, "jumpHidden": True}  # the log itself is moved to its end
+    assert obs["scrolledUp"]["scrollTop"] == 100 and obs["scrolledUp"]["scrolls"] == 0
+    assert obs["scrolledUp"]["jumpHidden"] is False  # text still arrives
     assert obs["scrolledUp"]["text"].endswith("abcd")
+    assert obs["afterGrowth"] == {"atBottom": True}  # a long block arriving does not stop the following
     assert obs["afterJump"] == {"scrolled": True, "jumpHidden": True}
     assert obs["final"]["scrolls"] == 0  # the finished answer does not pull a reader who scrolled up back down
-    assert obs["newQuestion"]["scrolls"] > 0  # a new question follows again
+    assert obs["newQuestion"] == {"atBottom": True, "jumpHidden": True}  # a new question follows again
 
 
 def test_an_answer_is_announced_once_and_sources_and_documents_work_by_keyboard(tmp_path):

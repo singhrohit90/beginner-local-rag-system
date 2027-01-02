@@ -359,20 +359,33 @@ function httpError(status, detail) {
 // Following the answer: the log scrolls to new text only while the reader is at its end (within 40 px). Scrolling up
 // stops it and offers "Jump to latest"; a new question or that button starts following again.
 let following = true;
+let lastTop = 0;  // where the log was scrolled last: only a move UP (by the reader) stops the following
 const nearEnd = () => { const log = $("log"); return log.scrollHeight - log.scrollTop - log.clientHeight <= 40; };
-$("log").onscroll = () => { following = nearEnd(); if (following) $("jump").hidden = true; };
-$("jump").onclick = () => { follow(); $("log").scrollTop = $("log").scrollHeight; };
+$("log").onscroll = () => {
+  const top = $("log").scrollTop;
+  if (top < lastTop) following = false;  // the reader scrolled up
+  else if (nearEnd()) following = true;  // text arriving makes the log longer but never moves scrollTop, so it cannot stop us
+  lastTop = top;
+  if (following) $("jump").hidden = true;
+};
+function toEnd() { const log = $("log"); log.scrollTop = log.scrollHeight; lastTop = log.scrollTop; }
+$("jump").onclick = () => { follow(); toEnd(); };
 function follow() { following = true; $("jump").hidden = true; }
-// Bring the newest text into view if the reader is following it; otherwise only offer the way back.
-function keepInView(node, block = "nearest") { if (following) node.scrollIntoView({ block }); else $("jump").hidden = false; }
+// Bring the newest text into view if the reader is following it; otherwise only offer the way back. While
+// an answer streams, scroll the log to its end: scrollIntoView({block: "nearest"}) does nothing for an answer
+// taller than the log, which is exactly when the end is out of sight.
+function keepInView(node, block = "nearest") {
+  if (!following) { $("jump").hidden = false; return; }
+  if (block === "nearest") toEnd(); else node.scrollIntoView({ block });
+}
 
 // Start over: the next question carries no id; a running ask is cancelled and its late result is ignored.
 function resetConversation() {
   epoch++;
   conversationId = null;
-  follow(); $("live").textContent = "";
   if (inflight) { inflight.abort(); inflight = null; }
-  $("log").replaceChildren();
+  $("log").replaceChildren(); lastTop = 0;
+  follow(); $("live").textContent = "";
   $("detail").replaceChildren(DETAIL_HINT);
   showError("");
   updateChat();
